@@ -26,13 +26,14 @@ final class QuickPanel: NSPanel {
     popover.hidesOnDeactivate = false; popover.isReleasedWhenClosed = false; popover.isOpaque = false;
     popover.backgroundColor = .clear; popover.hasShadow = true;
     popover.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    let corner: CGFloat = 16  // the veil, the edge and the frost's mask must agree
     let host = NSHostingView(
       rootView: QuickView(store: store, open: { [weak self] in self?.openDashboard() }, quit: { NSApp.terminate(nil) })
         .environment(\.locale, Locale(identifier: "en_US")).frame(maxHeight: .infinity, alignment: .top).background(
-          canvas
-        ).clipShape(RoundedRectangle(cornerRadius: 16)).overlay(
-          RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.12))))
-    host.sizingOptions = []; popover.contentView = host
+          backdrop
+        ).clipShape(RoundedRectangle(cornerRadius: corner)).overlay(
+          RoundedRectangle(cornerRadius: corner).strokeBorder(Color.primary.opacity(glassy ? 0 : 0.12))))
+    host.sizingOptions = []; popover.contentView = glassed(host, radius: corner)
     outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
       self?.popover.orderOut(nil)
     }
@@ -103,18 +104,19 @@ final class QuickPanel: NSPanel {
       let panelTop = min(anchor.minY, safeTop) - 6
       // The help shows by itself the first time the panel really opens, not when it is built hidden at launch.
       store.quickHelp = firstVisitHelp("quick")
-      // As tall as the figures need (the USD line, a three-line verdict, the rank, the Christmas lights), measured
-      // without the help, which takes their place and is shorter.
-      let help = store.quickHelp; store.quickHelp = false
-      let content = NSHostingView(rootView: QuickView(store: store, open: {}, quit: {})).fittingSize.height
-      store.quickHelp = help
-      let height = min(max(320, ceil(content)), max(1, panelTop - available.minY - 4))
+      let height = min(max(320, ceil(quickViewHeight(store))), max(1, panelTop - available.minY - 4))
       let width: CGFloat = 340
       let x = min(max(anchor.midX - width / 2, available.minX + 6), available.maxX - width - 6)
       // Anchor below the safe area; never overlap a MacBook notch.
       let y = panelTop - height
       popover.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
-      popover.makeKeyAndOrderFront(nil)
+      // Fades in rather than popping up. It stays put while it does, so it never slides over the notch.
+      popover.alphaValue = 0; popover.makeKeyAndOrderFront(nil)
+      NSAnimationContext.runAnimationGroup { context in
+        context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.1 : 0.18
+        context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        popover.animator().alphaValue = 1
+      }
     }
   }
   @objc func refresh() { store.refresh() }
@@ -125,13 +127,7 @@ final class QuickPanel: NSPanel {
     // A window that is already up keeps its size. A minimized one comes back as it was.
     let fill = window.map { !$0.isVisible && !$0.isMiniaturized } ?? true
     if window == nil {
-      let w = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 1000, height: 760),
-        styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-      w.title = "EJAJ"; w.titlebarAppearsTransparent = true; w.backgroundColor = NSColor.windowBackgroundColor;
-      w.contentView = NSHostingView(
-        rootView: Dashboard(store: store).environment(\.locale, Locale(identifier: "en_US")));
-      w.minSize = NSSize(width: 880, height: 560); w.isReleasedWhenClosed = false; w.delegate = self; window = w
+      let w = dashboardWindow(store); w.delegate = self; window = w
     }
     // Open filling the screen between the menu bar and the Dock, on the display the click came from. Zooming
     // from a smaller frame leaves AppKit that frame to return to, so a title-bar double-click shrinks the

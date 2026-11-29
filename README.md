@@ -8,6 +8,8 @@ The cost is what the same tokens would cost on the API. It is not a bill. If you
 
 Requires an Apple Silicon Mac with macOS 13 or later.
 
+On macOS 26 and later the dashboard and the quick view sit on frosted glass, with Liquid Glass cards and controls, and tabs, figures and help cards move when they change. With Reduce Motion on they only fade. Earlier macOS versions keep the solid look.
+
 ## Tutorial
 
 ### 1. Build and install

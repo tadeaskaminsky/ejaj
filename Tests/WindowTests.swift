@@ -7,24 +7,31 @@ import SwiftUI
   static func main() {
     MainActor.assumeIsolated {
       _ = NSApplication.shared
-      // NSHostingView copies the dashboard's maximum size into the window's, so a width cap there stops a
-      // title-bar double-click short of the screen. The minimum proves the sizes reached the window at all.
-      let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 1000, height: 760), styleMask: [.titled, .resizable],
-        backing: .buffered, defer: false)
-      window.contentView = NSHostingView(rootView: Dashboard(store: UsageStore()))
-      window.updateConstraintsIfNeeded()
-      precondition(window.contentMinSize.width == 880, "hosting view sizes not applied: \(window.contentMinSize)")
-      precondition(window.contentMaxSize.width == .infinity, "dashboard caps the window: \(window.contentMaxSize)")
+      // The window the app opens. NSHostingView copies the dashboard's sizes into it, so a width cap there would stop
+      // a title-bar double-click short of the screen. The minimum proves the sizes reached the window at all, and on
+      // glass the frost between them must not stop that.
+      let window = dashboardWindow(UsageStore())
+      let host = glassy ? window.contentView!.subviews[0] : window.contentView!
+      window.setContentSize(NSSize(width: 100, height: 100)); window.layoutIfNeeded()
+      let room = NSSize(width: host.frame.width, height: host.frame.height - host.safeAreaInsets.top)
+      precondition(room.width >= 880 && room.height >= 560, "dashboard squeezed to \(room) below the title bar")
+      window.zoom(nil); window.layoutIfNeeded()
+      let screen = (window.screen ?? NSScreen.main!).visibleFrame
+      precondition(window.frame.size == screen.size, "zoom stops at \(window.frame.size) of \(screen.size)")
     }
-    // The quick view's panel is sized to its figures, so its help card, which takes their place, must not be taller.
+    // The quick view's panel fits both its figures and its help card, which takes their place, and measuring it leaves
+    // the help as it was.
     let quickStore = UsageStore()
     let figures = NSHostingView(rootView: QuickView(store: quickStore, open: {}, quit: {})).fittingSize.height
     quickStore.quickHelp = true
     let help = NSHostingView(rootView: QuickView(store: quickStore, open: {}, quit: {})).fittingSize.height
-    precondition(figures > 0 && help <= figures + 1, "quick view help \(help) taller than its figures \(figures)")
+    let height = quickViewHeight(quickStore)
+    precondition(figures > 0 && height >= figures && height >= help, "quick view \(height) for \(figures) / \(help)")
+    precondition(quickStore.quickHelp, "measuring the quick view closed its help")
+    quickStore.quickHelp = false; _ = quickViewHeight(quickStore)
+    precondition(!quickStore.quickHelp, "measuring the quick view opened its help")
     // Every tab has a help card, and so does the quick view.
     precondition(Dashboard.tabs.allSatisfy { helpTopics[$0.value] != nil } && helpTopics["quick"] != nil)
-    print("PASS: dashboard window has no maximum width; every tab has help")
+    print("PASS: dashboard window fills the screen and keeps its minimum; quick view fits its help; every tab has help")
   }
 }

@@ -24,6 +24,80 @@ let canvas = adaptive((0.96, 0.97, 0.985), (0.065, 0.075, 0.095))
 let surface = adaptive((1, 1, 1), (0.105, 0.12, 0.145))
 // The selected pill in a picker and pressed chips: one step above the panel.
 let raised = adaptive((1, 1, 1), (0.21, 0.23, 0.275))
+// Liquid Glass from macOS 26 on. The dashboard window and the quick view sit on a frosted behind-window blur
+// (`glassed`) under a veil of the canvas colour (`backdrop`), and cards and controls float on it as glass. Older
+// systems keep the solid colours.
+let glassy: Bool = { if #available(macOS 26, *) { return true } else { return false } }()
+// What sits behind a whole window or the quick view: a veil of the canvas colour over the frost, which on its own
+// looked too pale, and the solid canvas colour without glass. Apply it once per window, since two veils stack.
+var backdrop: Color { glassy ? canvas.opacity(0.45) : canvas }
+extension View {
+  // A card: glass on macOS 26, the solid surface with a hairline edge before it.
+  @ViewBuilder func card(_ radius: CGFloat) -> some View {
+    if #available(macOS 26, *) {
+      glassEffect(.regular, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+    } else {
+      background(surface, in: RoundedRectangle(cornerRadius: radius)).overlay(
+        RoundedRectangle(cornerRadius: radius).strokeBorder(ink.opacity(0.06)))
+    }
+  }
+  // A control's track or face: interactive glass on macOS 26, which lights up under the pointer and when pressed by
+  // itself. Before that the given fill with a hairline edge.
+  @ViewBuilder func controlGlass<S: InsettableShape>(_ shape: S, fill: Color, edge: Double = 0.06) -> some View {
+    if #available(macOS 26, *) {
+      glassEffect(.regular.interactive(), in: shape)
+    } else {
+      background(shape.fill(fill)).overlay(shape.strokeBorder(ink.opacity(edge)))
+    }
+  }
+}
+// On macOS 26 a whole window or the quick view sits on a frosted behind-window blur with the given corner radius.
+// Before that the view is returned as it is. A blur, because Liquid Glass as the backdrop either looked like a solid
+// fill over a dark desktop (regular) or left the text behind the window sharp (clear). The blur stays on while EJAJ
+// is in the background, since the quick view never activates it and a flat dashboard behind other apps lost the
+// look. The view is pinned with constraints, so its sizes still reach the window.
+func glassed(_ view: NSView, radius: CGFloat) -> NSView {
+  guard #available(macOS 26, *) else { return view }
+  let frost = NSVisualEffectView()
+  frost.material = .underWindowBackground; frost.blendingMode = .behindWindow
+  frost.state = .active
+  frost.maskImage = NSImage(size: NSSize(width: radius * 2 + 1, height: radius * 2 + 1), flipped: false) { rect in
+    NSColor.black.setFill(); NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill(); return true
+  }
+  frost.maskImage?.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+  frost.maskImage?.resizingMode = .stretch
+  view.translatesAutoresizingMaskIntoConstraints = false; frost.addSubview(view)
+  NSLayoutConstraint.activate([
+    view.leadingAnchor.constraint(equalTo: frost.leadingAnchor),
+    view.trailingAnchor.constraint(equalTo: frost.trailingAnchor),
+    view.topAnchor.constraint(equalTo: frost.topAnchor), view.bottomAnchor.constraint(equalTo: frost.bottomAnchor),
+  ])
+  return frost
+}
+// The dashboard's window. On glass it is see-through and the frost runs under the title bar too.
+@MainActor func dashboardWindow(_ store: UsageStore) -> NSWindow {
+  let w = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 1000, height: 760),
+    styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+  w.title = "EJAJ"; w.titlebarAppearsTransparent = true; w.backgroundColor = NSColor.windowBackgroundColor
+  if glassy { w.isOpaque = false; w.backgroundColor = .clear; w.styleMask.insert(.fullSizeContentView) }
+  let host = NSHostingView(rootView: Dashboard(store: store).environment(\.locale, Locale(identifier: "en_US")))
+  w.contentView = glassed(host, radius: 16)
+  w.minSize = NSSize(width: 880, height: 560); w.isReleasedWhenClosed = false
+  return w
+}
+// The dashboard's motion: a short spring for things that move, and only quick fades with Reduce Motion on.
+func motion(_ reduce: Bool) -> Animation { reduce ? .easeOut(duration: 0.15) : .snappy(duration: 0.32) }
+// A tab's content coming in rises a little as it fades in. The old content just fades out.
+func arrival(_ reduce: Bool) -> AnyTransition {
+  reduce ? .opacity : .asymmetric(insertion: .opacity.combined(with: .offset(y: 14)), removal: .opacity)
+}
+// A figure rolls to its new value.
+func rolling(_ reduce: Bool) -> ContentTransition { reduce ? .opacity : .numericText() }
+// A help card unfolds from its top edge.
+func unfold(_ reduce: Bool) -> AnyTransition {
+  reduce ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
+}
 func providerColor(_ p: String) -> Color { p == "gpt" ? blue : orange }
 func providerName(_ p: String) -> String { p == "gpt" ? "Codex" : "Claude" }
 
@@ -485,12 +559,13 @@ struct PillPicker<Value: Hashable>: View {
   var options: [(value: Value, label: String, dot: Color?)]
   var size: CGFloat = 14
   @Namespace private var pill
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     HStack(spacing: 2) {
       ForEach(Array(options.enumerated()), id: \.offset) { _, option in
         let on = selection == option.value
         Button {
-          withAnimation(.easeOut(duration: 0.18)) { selection = option.value }
+          withAnimation(motion(reduceMotion)) { selection = option.value }
         } label: {
           HStack(spacing: 6) {
             if let dot = option.dot { Dot(color: dot) }
@@ -498,16 +573,16 @@ struct PillPicker<Value: Hashable>: View {
           }.font(.system(size: size, weight: on ? .semibold : .medium)).foregroundStyle(on ? ink : muted)
             .padding(.horizontal, size * 0.95).frame(height: size * 2.2)
             .background {
+              // The pill slides to its new place, or with Reduce Motion fades out here and in there.
               if on {
-                Capsule().fill(raised).shadow(color: .black.opacity(0.22), radius: 1.5, y: 1)
-                  .matchedGeometryEffect(id: "pill", in: pill)
+                let face = Capsule().fill(raised).shadow(color: .black.opacity(0.22), radius: 1.5, y: 1)
+                if reduceMotion { face.transition(.opacity) } else { face.matchedGeometryEffect(id: "pill", in: pill) }
               }
             }
             .contentShape(Capsule())
         }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
       }
-    }.padding(3).background(Capsule().fill(ink.opacity(0.055)))
-      .overlay(Capsule().strokeBorder(ink.opacity(0.06)))
+    }.padding(3).controlGlass(Capsule(), fill: ink.opacity(0.055))
   }
 }
 // Toolbar buttons: a soft rounded square that lights up under the pointer and darkens while pressed.
@@ -522,10 +597,9 @@ struct Chip<Label: View>: View {
   var body: some View {
     label.font(.system(size: 12, weight: .medium)).foregroundStyle(enabled ? ink : muted)
       .padding(.horizontal, 9).frame(minWidth: 30, minHeight: 30)
-      .background(
-        RoundedRectangle(cornerRadius: 9, style: .continuous)
-          .fill(pressed ? raised : ink.opacity(hovered && enabled ? 0.1 : 0.055)))
-      .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ink.opacity(0.07)))
+      .controlGlass(
+        RoundedRectangle(cornerRadius: 9, style: .continuous),
+        fill: pressed ? raised : ink.opacity(hovered && enabled ? 0.1 : 0.055), edge: 0.07)
       .contentShape(RoundedRectangle(cornerRadius: 9)).onHover { hovered = $0 }
   }
 }
@@ -686,8 +760,7 @@ func firstVisitHelp(_ key: String) -> Bool {
 struct Panel<Content: View>: View {
   let content: Content; init(@ViewBuilder content: () -> Content) { self.content = content() };
   var body: some View {
-    content.padding(20).background(surface, in: RoundedRectangle(cornerRadius: 14)).overlay(
-      RoundedRectangle(cornerRadius: 14).strokeBorder(ink.opacity(0.06)))
+    content.padding(20).card(14)
   }
 }
 // One big number, split by provider underneath when both are shown, then by category.
@@ -696,11 +769,13 @@ struct Total: View {
   var note: String? = nil; var details: [(String, String)] = []
   // Each platform's share of the value, drawn as one split bar under it. Left out with fewer than two.
   var shares: [(String, Double)] = []
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     Panel {
       VStack(alignment: .leading, spacing: 8) {
         Text(title).font(.system(size: 14, weight: .medium)).foregroundStyle(muted);
         Text(value).font(.system(size: 32, weight: .semibold, design: .rounded)).tracking(-0.6).lineLimit(1)
+          .contentTransition(rolling(reduceMotion)).animation(motion(reduceMotion), value: value)
           .minimumScaleFactor(0.5)
         if let subtitle {
           Text(subtitle).font(.system(size: 12).monospacedDigit()).foregroundStyle(muted).padding(.top, -6)
@@ -1273,6 +1348,7 @@ struct PlanBanner: View {
 }
 struct QuickView: View {
   @ObservedObject var store: UsageStore; var open: () -> Void; var quit: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     let today = store.filtered(days: 1)
     VStack(alignment: .leading, spacing: 18) {
@@ -1280,20 +1356,24 @@ struct QuickView: View {
         Text("DNES SI PREJEBAL").font(.system(size: 24, weight: .heavy)).tracking(-0.4)
         Spacer()
         Button {
-          store.quickHelp.toggle()
+          withAnimation(motion(reduceMotion)) { store.quickHelp.toggle() }
         } label: {
           Image(systemName: store.quickHelp ? "questionmark.circle.fill" : "questionmark.circle").font(.system(size: 17))
         }.buttonStyle(.plain).foregroundStyle(store.quickHelp ? blue : muted).help("Čo tu vidíš")
       }
-      // The panel's height is measured from the figures when it opens, so the help takes their place rather than
-      // pushing them below its edge.
+      // The help takes the figures' place rather than pushing them below the panel's edge. The panel is as tall as the
+      // taller of the two (quickViewHeight).
       if store.quickHelp, let topic = helpTopics["quick"] {
-        HelpCard(topic: topic, size: 12) { store.quickHelp = false }
+        HelpCard(topic: topic, size: 12) { withAnimation(motion(reduceMotion)) { store.quickHelp = false } }
+          .transition(unfold(reduceMotion))
       } else {
       VStack(alignment: .leading, spacing: 2) {
+        // Ticks up as the day's tokens come in.
         Text(store.money(store.cost(today))).font(
           .system(size: 46, weight: .bold, design: .rounded)
         ).tracking(-1.2).lineLimit(1).minimumScaleFactor(0.5)
+          .contentTransition(rolling(reduceMotion))
+          .animation(motion(reduceMotion), value: store.cost(today))
         if let usd = store.usdLine(store.cost(today)) {
           Text(usd).font(.system(size: 12).monospacedDigit()).foregroundStyle(muted)
         }
@@ -1347,8 +1427,19 @@ struct QuickView: View {
       }
     }.padding(22).padding(.top, store.festive ? 18 : 0)
       .overlay(alignment: .top) { if store.festive { Garland() } }
-      .frame(width: 340).background(canvas).foregroundStyle(ink).preferredColorScheme(store.colorScheme)
+      .frame(width: 340).foregroundStyle(ink).preferredColorScheme(store.colorScheme)
   }
+}
+// The quick view's height: as tall as its figures need (the USD line, a three-line verdict, the rank, the limits, the
+// Christmas lights) or as its help card, which takes their place, whichever is taller. On a quiet day without the
+// limits the help is the taller one.
+@MainActor func quickViewHeight(_ store: UsageStore) -> CGFloat {
+  let shown = store.quickHelp
+  defer { store.quickHelp = shown }
+  return [false, true].map { help in
+    store.quickHelp = help
+    return NSHostingView(rootView: QuickView(store: store, open: {}, quit: {})).fittingSize.height
+  }.max() ?? 0
 }
 // One Claude limit in the quick view: how much is used and, under it, when it runs out or whether it lasts.
 struct LimitRow: View {
@@ -1424,6 +1515,7 @@ struct Dashboard: View {
   @ViewState var recordSpan = RecordSpan.day
   @ViewState var helpTab: String?
   @ViewState var showAddFolder = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   // The last tab is remembered; 1.11 called the Projects tab Analytics.
   @ViewState var tab: String = {
     let saved = UserDefaults.standard.string(forKey: "tab") ?? ""
@@ -1455,7 +1547,7 @@ struct Dashboard: View {
               UpdateChip(store: store, release: release)
             }
             Button {
-              helpTab = helpTab == tab ? nil : tab
+              withAnimation(motion(reduceMotion)) { helpTab = helpTab == tab ? nil : tab }
             } label: {
               Image(systemName: helpTab == tab ? "questionmark.circle.fill" : "questionmark.circle")
             }.buttonStyle(ChipStyle()).help("What this tab shows")
@@ -1513,20 +1605,24 @@ struct Dashboard: View {
             .font(.system(size: 11)).foregroundStyle(muted)
         }
         if let helpTab, helpTab == tab, let topic = helpTopics[helpTab] {
-          HelpCard(topic: topic) { self.helpTab = nil }
+          HelpCard(topic: topic) { withAnimation(motion(reduceMotion)) { self.helpTab = nil } }
+            .transition(unfold(reduceMotion))
         }
-        switch tab {
-        case "calendar": CalendarPanel(store: store, costMode: costMode)
-        case "projects": ProjectsView(store: store)
-        case "sessions": SessionsView(store: store)
-        case "records": RecordsView(store: store, span: recordSpan)
-        case "patterns": PatternsView(store: store)
-        default: overview(rows: rows, both: both)
-        }
+        // A new tab's content rises into place. The tab picker's animation drives it.
+        Group {
+          switch tab {
+          case "calendar": CalendarPanel(store: store, costMode: costMode)
+          case "projects": ProjectsView(store: store)
+          case "sessions": SessionsView(store: store)
+          case "records": RecordsView(store: store, span: recordSpan)
+          case "patterns": PatternsView(store: store)
+          default: overview(rows: rows, both: both)
+          }
+        }.id(tab).transition(arrival(reduceMotion))
       // No width cap: NSHostingView turns the content's maximum size into the window's, and a 1200 cap
       // stopped a title-bar double-click from filling the screen.
       }.padding(28).frame(maxWidth: .infinity)
-    }.background(canvas)
+    }.background(backdrop)
       .foregroundStyle(ink).preferredColorScheme(store.colorScheme).frame(minWidth: 880, minHeight: 560)
       .sheet(isPresented: $showWrapped) { WrappedView(store: store) { showWrapped = false } }
       .sheet(isPresented: $showAddFolder) { AddFolderSheet(store: store) { showAddFolder = false } }
