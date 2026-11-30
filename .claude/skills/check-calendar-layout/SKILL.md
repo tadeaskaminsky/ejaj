@@ -20,6 +20,6 @@ What it shows and what it can't:
 - The selected day is always today, because `selected` is view state that starts at today. To check another day, temporarily change the initial value of `selected` (or `month`) in `CalendarPanel`, render, and put it back before committing.
 - The numbers are real data from this Mac, so they change between runs. Don't commit renders that contain them unless the user wants that.
 - Hover states and clicks don't exist in a render. Say so when you report a visual check.
-- On macOS 26 and later the cards are Liquid Glass, which `ImageRenderer` doesn't draw: they render without their surface, straight on the canvas colour. Text fit can still be checked. For the glass itself, look at the running app.
+- On macOS 26 and later the window sits on a behind-window frost, which `ImageRenderer` doesn't draw: the see-through cards render over plain canvas colour, and the glass controls without their glass. Text fit can still be checked. For the frost and the glass, look at the running app.
 
 Check at 880 pt first. The banners use `lineLimit(1)`, so overflow shows up as "..." at the end of a line, not as wrapping. When a line is too long, shorten the wording before you shrink the font. `AverageBanner` gives the coloured detail text priority over the grey average on the right.

@@ -32,10 +32,16 @@ let glassy: Bool = { if #available(macOS 26, *) { return true } else { return fa
 // looked too pale, and the solid canvas colour without glass. Apply it once per window, since two veils stack.
 var backdrop: Color { glassy ? canvas.opacity(0.45) : canvas }
 extension View {
-  // A card: glass on macOS 26, the solid surface with a hairline edge before it.
+  // A card. On macOS 26 a see-through surface over the window's frost with a light rim along its top edge, which reads
+  // as glass. Real Liquid Glass on every card samples what is under it on each frame, and a tab full of cards no longer
+  // kept up with a 120 Hz display; glass stays on the few controls (controlGlass). Before macOS 26 the solid surface
+  // with a hairline edge.
   @ViewBuilder func card(_ radius: CGFloat) -> some View {
-    if #available(macOS 26, *) {
-      glassEffect(.regular, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+    if glassy {
+      let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+      background(surface.opacity(0.55), in: shape).overlay(
+        shape.strokeBorder(
+          LinearGradient(colors: [.white.opacity(0.22), .white.opacity(0.04)], startPoint: .top, endPoint: .bottom)))
     } else {
       background(surface, in: RoundedRectangle(cornerRadius: radius)).overlay(
         RoundedRectangle(cornerRadius: radius).strokeBorder(ink.opacity(0.06)))
@@ -49,6 +55,11 @@ extension View {
     } else {
       background(shape.fill(fill)).overlay(shape.strokeBorder(ink.opacity(edge)))
     }
+  }
+  // A row of glass controls rendered together, which macOS 26 draws in one pass rather than one per control. Not around
+  // a Menu: inside the container its label (the gear) is left blank.
+  @ViewBuilder func glassGroup() -> some View {
+    if #available(macOS 26, *) { GlassEffectContainer { self } } else { self }
   }
 }
 // On macOS 26 a whole window or the quick view sits on a frosted behind-window blur with the given corner radius.
@@ -88,9 +99,11 @@ func glassed(_ view: NSView, radius: CGFloat) -> NSView {
 }
 // The dashboard's motion: a short spring for things that move, and only quick fades with Reduce Motion on.
 func motion(_ reduce: Bool) -> Animation { reduce ? .easeOut(duration: 0.15) : .snappy(duration: 0.32) }
-// A tab's content coming in rises a little as it fades in. The old content just fades out.
+// A tab's content coming in rises a little as it fades in. The old content goes at once: fading it out kept both tabs
+// on screen and drawn for the whole animation.
 func arrival(_ reduce: Bool) -> AnyTransition {
-  reduce ? .opacity : .asymmetric(insertion: .opacity.combined(with: .offset(y: 14)), removal: .opacity)
+  reduce ? .asymmetric(insertion: .opacity, removal: .identity)
+    : .asymmetric(insertion: .opacity.combined(with: .offset(y: 14)), removal: .identity)
 }
 // A figure rolls to its new value.
 func rolling(_ reduce: Bool) -> ContentTransition { reduce ? .opacity : .numericText() }
@@ -1587,7 +1600,7 @@ struct Dashboard: View {
             selection: $store.days,
             options: [(1, "Today", nil), (7, "7 days", nil), (30, "30 days", nil), (90, "90 days", nil), (0, "All time", nil)])
           }
-        }.frame(height: 40)
+        }.frame(height: 40).glassGroup()
         if let error = store.error { Text(error).font(.system(size: 11)).foregroundStyle(orange) }
         switch store.updateStatus {
         case .checking: Text("Checking GitHub for a newer EJAJ…").font(.system(size: 11)).foregroundStyle(muted)
@@ -1997,6 +2010,8 @@ struct SessionTable: View {
           .frame(width: 96, alignment: .trailing)
         Color.clear.frame(width: 8)
       }.font(.system(size: 12, weight: .medium)).padding(.horizontal, 10)
+      // Lazy: a long range holds hundreds of sessions, and building every row at once stalled the switch to the tab.
+      LazyVStack(alignment: .leading, spacing: 6) {
       ForEach(list) { s in
         Divider().opacity(0.5)
         ClickRow(action: { select(s.id) }) {
@@ -2018,6 +2033,7 @@ struct SessionTable: View {
               .frame(width: 8)
           }.font(.system(size: 14).monospacedDigit())
         }.help(sessionTitle(s.session))
+      }
       }
       if sessions.contains(where: \.unpriced) { UnpricedFootnote() }
     }

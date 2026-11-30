@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.22.1 (2026-11-30)
+
+- Smoother glass. Switching to Sessions no longer stalls: the All sessions table builds only the rows on screen instead of every session at once. Its first frame now takes about 3.5 ms instead of 25 ms, measured with this Mac's 474 sessions.
+- Cards are a see-through surface over the window's frost with a light top edge, no longer Liquid Glass. Glass on every card was redrawn on each frame and didn't keep up with a 120 Hz display. The pickers and toolbar buttons stay Liquid Glass.
+- A new tab still rises into place, but the old tab goes at once instead of fading out. Both tabs used to be drawn for the whole animation.
+- Checked: build and all tests. A timing harness compared the dashboard's first frame on the Overview and Sessions tabs before and after. Screenshots of the real window, which showed that the gear button went blank inside a glass container, so that row is left out of it. Not checked: the frame rate on screen and how the switch feels, which only the running app shows.
+
 ## 1.22.0 (2026-11-29)
 
 - Glass. On macOS 26 and later the dashboard and the quick view sit on frosted glass: what is behind the window shows through blurred, under a veil of the app's own dark or light colour. Cards, the pickers and the toolbar buttons are Liquid Glass, and the pickers and buttons light up under the pointer. Earlier macOS versions look as before.
