@@ -11,10 +11,15 @@ import SwiftUI
     let out = args.count > 1 ? args[1] : "build/calendar.png"
     let width = args.count > 2 ? Double(args[2]) ?? 880 : 880
     let store = UsageStore()
-    // A third argument shows the plan banner: "plan" with sample numbers, "signedout" with the sign-in note,
-    // "live" with the real numbers.
+    // An argument after the width shows the plan banner: "plan" with sample numbers, "signedout" with the sign-in
+    // note, "live" with the real numbers.
     // Without it the banner stays hidden, as in the app before the first read.
-    switch args.count > 3 ? args[3] : "" {
+    // "cost" among the extra arguments shows the days in money, as with Cost picked; without it they show tokens.
+    let extra = args.dropFirst(3), costMode = extra.contains("cost")
+    for a in extra where !["cost", "plan", "signedout", "live"].contains(a) {
+      fatalError("unknown argument \(a): use plan, signedout, live and/or cost")
+    }
+    switch extra.first(where: { $0 != "cost" }) ?? "" {
     case "plan":
       let reset = Date().addingTimeInterval(53_000)
       store.plan = PlanLimits(
@@ -34,7 +39,7 @@ import SwiftUI
       }
     default: break
     }
-    let view = CalendarPanel(store: store, costMode: false).padding(20).frame(width: width).background(canvas)
+    let view = CalendarPanel(store: store, costMode: costMode).padding(20).frame(width: width).background(canvas)
       .foregroundStyle(ink).environment(\.colorScheme, store.colorScheme ?? .dark)
     let renderer = ImageRenderer(content: view); renderer.scale = 2
     guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.22.3 (2026-12-02)
+
+- The calendar follows the Tokens/Cost switch. With Tokens picked, each day shows its tokens (182.7 M) instead of its cost, and the shading, the flame of the month's biggest day and the Claude/Codex bar go by tokens too. Before, the switch changed only the chosen day's hourly chart, so the days showed money under Tokens. The day and week banners still compare cost.
+- With Tokens picked, the chosen day's cost above the banners gets a `*` when it leaves out models without a price, and the note under the grid explains it. In Cost, the days keep their `*` as before.
+- `scripts/render-calendar.sh` takes `cost` to render the days in money, and stops on an argument it doesn't know instead of ignoring it.
+- Checked: build and all tests, and the calendar rendered from this Mac's history with Tokens and with Cost. Not checked: flipping the switch in the running app, which a render can't do.
+
 ## 1.22.2 (2026-12-02)
 
 - Uses far less energy. While Claude Code or Codex was running, every 30-second read kept a whole CPU core busy for about 5 seconds, and macOS listed EJAJ under Using Significant Energy. Two thirds of that went into reading the timestamp of every record with ISO8601DateFormatter. EJAJ now reads the timestamp form both tools write itself, and works out the Bratislava day and hour once per hour instead of once per record. With this Mac's history (about 4.5 GB of logs) a read takes about 0.75 s instead of 5.1 s, and the totals for every past day come out the same.

@@ -59,7 +59,7 @@ The **Models** table lists every model with its tokens, requests, cache hit rate
 
 ### 4. The calendar
 
-The Calendar tab shows one month. Each day has its API cost, and darker days cost more. The month's most expensive day has a flame, and today's date is on a dark badge. With both platforms shown, a thin bar under a day's cost splits it between Claude and Codex. A `*` means the day includes tokens of models without a price. Use `‹` and `›` to change the month, and **Today** to come back.
+The Calendar tab shows one month. Each day has its tokens or its API cost, whichever **Tokens** and **Cost** in place of the Range picker say, and the day's hourly chart follows the same switch. Darker days used more, the month's biggest day has a flame, and today's date is on a dark badge. With both platforms shown, a thin bar under a day's figure splits it between Claude and Codex. In Cost, a `*` means the day includes tokens of models without a price. The day and week banners compare cost either way. Use `‹` and `›` to change the month, and **Today** to come back.
 
 Above the grid, **Claude week** shows how much of your Claude plan's weekly limit is left, the same numbers as `/usage` in Claude Code. It gives the share left, when the week resets and where the week is heading ("on pace for 83%"). The pace is whichever is faster, the week so far or the last 24 hours, so a heavy day warns early; "(24 h pace)" says when the last 24 hours set it. When that pace would hit the limit before the reset, the banner turns red and says roughly when it runs out. Orange means a good part of the week's limit would go unused. On the right are the per-model weekly limits (Fable, for example) and the 5-hour limit, with "out ~16:01" when the 5-hour limit runs out before its reset. The numbers are read every 5 minutes, and a click on the banner reads them again. Hovering it also says roughly how many Claude Code tokens a whole week holds, as in the quick view.
 
@@ -94,7 +94,7 @@ Titles are the ones you see in the apps: the name you gave a Claude Code session
 
 **EJAJ Wrapped.** **EJAJ Wrapped 2026…** in the gear menu opens the year in pages: what you spent and on how many tokens, what the prompt cache saved, your biggest day, the projects and the session that cost the most, your model of the year, the weekday and hour you work hardest and your longest run of days in a row. Use the arrows or ← and → to page through. The last page is a card to share: **Copy image** puts it on the clipboard for Slack, **Save image…** saves a PNG. In the Christmas season a banner on Overview opens it too, and in January it shows the year that just ended. Count from applies, and tokens of models without a price are named, not priced.
 
-**Christmas edition.** From 1 December to 6 January a string of twinkling lights hangs across the top of the dashboard and the quick view, the logo wears a Santa hat, today's date is on a red badge, the month's most expensive day gets a gold star instead of the flame and 24 December a present. Switch it on or off any time with Christmas edition in the gear menu. With Reduce Motion on in macOS, the lights stay lit instead of twinkling.
+**Christmas edition.** From 1 December to 6 January a string of twinkling lights hangs across the top of the dashboard and the quick view, the logo wears a Santa hat, today's date is on a red badge, the month's biggest day gets a gold star instead of the flame and 24 December a present. Switch it on or off any time with Christmas edition in the gear menu. With Reduce Motion on in macOS, the lights stay lit instead of twinkling.
 
 ### 6. Settings
 
@@ -182,7 +182,7 @@ scripts/        build.sh, package.sh, render-calendar.sh
 ```
 
 - `scripts/build.sh` builds `build/EJAJ` and runs the tests.
-- `scripts/render-calendar.sh` renders the calendar from your cached history to `build/calendar.png`, which is handy for checking that the banners fit. A third argument adds the Claude week banner: `plan` with sample numbers, `signedout` with its sign-in note, `live` with your real numbers.
+- `scripts/render-calendar.sh` renders the calendar from your cached history to `build/calendar.png`, which is handy for checking that the banners fit. An argument after the width adds the Claude week banner: `plan` with sample numbers, `signedout` with its sign-in note, `live` with your real numbers. The days show tokens, as with **Tokens** picked; add `cost` for money.
 - `build/EJAJ --snapshot out.json` writes what the collector found as JSON, without starting the app.
 
 The version lives in `Resources/Info.plist`, and the history is in [CHANGELOG.md](CHANGELOG.md). If you work on this with Claude Code, the skills in `.claude/skills` cover building, releasing and checking the calendar layout.

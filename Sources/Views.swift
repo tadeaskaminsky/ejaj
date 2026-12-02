@@ -1060,7 +1060,8 @@ struct Hourly: View {
     }.font(.system(size: 11)).lineLimit(1).frame(height: 20)
   }
 }
-// Month grid with the API cost of every day; the chosen day is shown hour by hour underneath.
+// Month grid with the tokens or the API cost of every day, as the Tokens/Cost switch says; the chosen day is shown
+// hour by hour underneath. The day and week banners always compare cost.
 struct CalendarPanel: View {
   @ObservedObject var store: UsageStore
   var costMode: Bool
@@ -1078,13 +1079,18 @@ struct CalendarPanel: View {
     let f = DateFormatter(); f.dateFormat = "EEEE d MMMM yyyy"; f.locale = Locale(identifier: "en_US")
     f.timeZone = dayFormatter.timeZone; return f
   }()
-  struct DayTotal { var tokens = 0; var cost = 0.0; var unpriced = false; var byProvider: [String: Double] = [:] }
+  struct DayTotal {
+    var tokens = 0; var cost = 0.0; var unpriced = false
+    var costByProvider: [String: Double] = [:]; var tokensByProvider: [String: Int] = [:]
+  }
+  // What a day's cell shows, shades by and ranks by.
+  private func amount(_ t: DayTotal) -> Double { costMode ? t.cost : Double(t.tokens) }
   var rows: [UsageRow] { store.allRows(provider: store.provider) }
   var totals: [String: DayTotal] {
     var byDay: [String: DayTotal] = [:]
     for r in rows {
-      var t = byDay[r.date] ?? DayTotal(); t.tokens += r.tokens
-      if let c = r.cost { t.cost += c; t.byProvider[r.provider, default: 0] += c } else { t.unpriced = true }
+      var t = byDay[r.date] ?? DayTotal(); t.tokens += r.tokens; t.tokensByProvider[r.provider, default: 0] += r.tokens
+      if let c = r.cost { t.cost += c; t.costByProvider[r.provider, default: 0] += c } else { t.unpriced = true }
       byDay[r.date] = t
     }
     return byDay
@@ -1096,7 +1102,7 @@ struct CalendarPanel: View {
     let days = cal.range(of: .day, in: .month, for: month)!.count
     // Monday first: weekday 1 is Sunday.
     let leading = (cal.component(.weekday, from: month) + 5) % 7
-    let maxCost = totals.filter { $0.key.hasPrefix(monthKey) }.map { $0.value.cost }.max() ?? 0
+    let maxAmount = totals.filter { $0.key.hasPrefix(monthKey) }.map { amount($0.value) }.max() ?? 0
     let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 7)
     Panel {
       VStack(alignment: .leading, spacing: 14) {
@@ -1131,11 +1137,14 @@ struct CalendarPanel: View {
           ForEach(1...days, id: \.self) { d in
             let key = monthKey + String(format: "-%02d", d)
             dayCell(
-              d, key: key, total: totals[key], maxCost: maxCost, today: today,
-              top: maxCost > 0 && totals[key]?.cost == maxCost)
+              d, key: key, total: totals[key], maxAmount: maxAmount, today: today,
+              top: maxAmount > 0 && totals[key].map(amount) == maxAmount)
           }
         }
-        if totals.contains(where: { $0.key.hasPrefix(monthKey) && $0.value.unpriced }) {
+        // In Tokens the cells carry no *, but the chosen day's money below still leaves those tokens out.
+        if (costMode && totals.contains(where: { $0.key.hasPrefix(monthKey) && $0.value.unpriced }))
+          || totals[selected]?.unpriced == true
+        {
           Text("* includes tokens of unpriced models").font(.system(size: 11)).foregroundStyle(muted)
         }
         Divider().opacity(0.5)
@@ -1146,15 +1155,18 @@ struct CalendarPanel: View {
       }
     }
   }
-  // One day of the grid. The fill deepens with the day's cost (square root, so cheap days still show), the
-  // month's most expensive day gets a flame, and with both platforms shown a thin bar splits the cost between them.
-  private func dayCell(_ d: Int, key: String, total: DayTotal?, maxCost: Double, today: String, top: Bool)
+  // One day of the grid. The fill deepens with the day's tokens or cost (square root, so small days still show), the
+  // month's biggest day gets a flame, and with both platforms shown a thin bar splits the day between them.
+  private func dayCell(_ d: Int, key: String, total: DayTotal?, maxAmount: Double, today: String, top: Bool)
     -> some View
   {
-    let ratio = maxCost > 0 ? (total?.cost ?? 0) / maxCost : 0
+    let ratio = maxAmount > 0 ? (total.map(amount) ?? 0) / maxAmount : 0
     let future = key > today, isToday = key == today, on = selected == key
     let fill: Color = future ? .clear : total == nil ? ink.opacity(0.035) : blue.opacity(0.08 + 0.52 * ratio.squareRoot())
-    let parts = ["claude", "gpt"].compactMap { p in total?.byProvider[p].flatMap { $0 > 0 ? (p, $0) : nil } }
+    let parts = ["claude", "gpt"].compactMap { p -> (String, Double)? in
+      let v = costMode ? total?.costByProvider[p] : total?.tokensByProvider[p].map(Double.init)
+      return v.flatMap { $0 > 0 ? (p, $0) : nil }
+    }
     return Button {
       selected = key
     } label: {
@@ -1175,7 +1187,7 @@ struct CalendarPanel: View {
         }
         Spacer(minLength: 0)
         if let total {
-          Text(store.money(total.cost) + (total.unpriced ? "*" : ""))
+          Text(costMode ? store.money(total.cost) + (total.unpriced ? "*" : "") : compact(total.tokens))
             .font(.system(size: 16, weight: ratio > 0.6 ? .semibold : .regular, design: .rounded).monospacedDigit())
             .foregroundStyle(ink).lineLimit(1).minimumScaleFactor(0.7)
         }
@@ -1225,7 +1237,8 @@ struct CalendarPanel: View {
             }
           }
         }
-        Text(store.money(total.cost)).font(.system(size: 15, weight: .semibold)).monospacedDigit()
+        Text(store.money(total.cost) + (total.unpriced ? "*" : "")).font(.system(size: 15, weight: .semibold))
+          .monospacedDigit()
         Text(exact(total.tokens) + " tokens").foregroundStyle(muted).monospacedDigit()
       }
     }.font(.system(size: 13))
@@ -1600,10 +1613,10 @@ struct Dashboard: View {
             selection: $store.provider,
             options: [("all", "All", nil), ("claude", "Claude", orange), ("gpt", "Codex", blue)])
           Spacer()
-          // The calendar moves by month, so the range doesn't apply there; its day chart gets the metric instead.
+          // The calendar moves by month, so the range doesn't apply there; its days and day chart get the metric.
           if tab == "calendar" {
             PillPicker(selection: $costMode, options: [(false, "Tokens", nil), (true, "Cost", nil)])
-              .help("What the day's hourly chart measures")
+              .help("What the days and the hourly chart show")
           } else if tab == "records" {
             PillPicker(
               selection: $recordSpan,
