@@ -254,7 +254,7 @@ private let slovakTime: DateFormatter = {
   }
   // A refresh that is already scanning would miss the change, so it scans once more when it ends.
   private var rescanPending = false
-  private func rescan() { if busy { rescanPending = true } else { refresh() } }
+  private func rescan() { refresh(byUser: true) }
   // Registered with launchd through SMAppService; macOS lists it under Login Items.
   @Published var launchAtLogin = SMAppService.mainApp.status == .enabled {
     didSet {
@@ -405,6 +405,9 @@ private let slovakTime: DateFormatter = {
   }
   @Published var dataset: Dataset?
   @Published var busy = false
+  // Only a refresh the user asked for turns the Refresh icon. Turning it on every 30-second read redrew the whole
+  // dashboard at display rate for as long as the read took.
+  @Published var spinning = false
   // The last range is remembered between launches.
   @Published var days =
     [1, 7, 30, 90, 0].contains(UserDefaults.standard.integer(forKey: "range"))
@@ -440,15 +443,19 @@ private let slovakTime: DateFormatter = {
       Task { @MainActor in self?.refresh() }
     }
   }
-  func refresh() {
+  func refresh(byUser: Bool = false) {
+    if byUser { spinning = true; if busy { rescanPending = true } }
     refreshExchange(); refreshPlan(); checkForUpdate()
     guard !busy else { return }; busy = true; error = nil
     Pricing.load()
     let collector = self.collector, folders = sessionFolders
     collectionQueue.async { [weak self] in
-      let value = collector.collect(claudeFolders: folders)
+      let scans = collector.scans, value = collector.collect(claudeFolders: folders)
+      let rescanned = collector.scans != scans
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }; self.busy = false
+        // A refresh asked for during this read runs after it, and the icon turns until that one ends.
+        if !self.rescanPending { self.spinning = false }
         // A session folder that gives nothing would look the same as one that works, so it is named.
         if let empty = folders.first(where: { (value.folderLogs?[$0] ?? 0) == 0 }) {
           self.error = value.folderLogs?[empty] == nil
@@ -458,8 +465,13 @@ private let slovakTime: DateFormatter = {
         if value.unreadable > 0 { self.error = "Some local files could not be read (\(value.unreadable))." }
         if let e = Pricing.fileError { self.error = e }
         if !value.rows.isEmpty || self.dataset == nil {
+          // Unchanged logs give the saved history back with only a new read time, not worth rewriting the file
+          // unless a session folder was added or removed, which changes the folder counts.
+          let changed = rescanned || value.folderLogs != self.dataset?.folderLogs
           self.dataset = value;
-          if let json = try? JSONEncoder().encode(value) { try? json.write(to: self.cacheURL, options: .atomic) }
+          if changed, let json = try? JSONEncoder().encode(value) {
+            try? json.write(to: self.cacheURL, options: .atomic)
+          }
         } else {
           self.error = "No local usage logs found. Showing the last saved history."
         }
@@ -1565,11 +1577,13 @@ struct Dashboard: View {
               Image(systemName: helpTab == tab ? "questionmark.circle.fill" : "questionmark.circle")
             }.buttonStyle(ChipStyle()).help("What this tab shows")
             Button {
-              store.refresh()
+              store.refresh(byUser: true)
             } label: {
-              Image(systemName: "arrow.clockwise").rotationEffect(.degrees(store.busy ? 360 : 0))
-                .animation(store.busy ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: store.busy)
-            }.buttonStyle(ChipStyle()).disabled(store.busy)
+              Image(systemName: "arrow.clockwise").rotationEffect(.degrees(store.spinning ? 360 : 0))
+                .animation(
+                  store.spinning ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default,
+                  value: store.spinning)
+            }.buttonStyle(ChipStyle()).disabled(store.spinning)
               .help("Read the logs again" + (store.lastRefresh.map { ", last read " + Stamp.time.string(from: $0) } ?? ""))
             settingsMenu
             Button {

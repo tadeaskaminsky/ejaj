@@ -1298,5 +1298,54 @@ import Foundation
     let back = try JSONDecoder().decode(Dataset.self, from: try JSONEncoder().encode(data))
     precondition(back.sessions?.count == 3 && back.sessions?.first { $0.id == "claude|s1" }?.title == "Fix checkout")
     print("PASS: sessions with subagents, titles, Codex thread names and renames, project folders")
+
+    // The log timestamps are read without ISO8601DateFormatter, which cost most of a refresh. Same instant as it.
+    let isoFraction = ISO8601DateFormatter(), isoPlain = ISO8601DateFormatter()
+    isoFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    for text in [
+      "2026-12-02T06:33:50.123Z", "2026-12-02T06:33:50Z", "2024-02-29T23:59:59.999Z", "2026-03-29T00:30:00.000Z",
+      "2026-10-25T00:59:59.5Z", "1999-12-31T23:00:00Z", "2026-01-01T00:00:00.123456Z", "2100-03-01T12:00:00Z",
+      "2026-12-02T22:59:59.9999999Z",
+    ] {
+      let fast = utcTimestamp(text)!, slow = (isoFraction.date(from: text) ?? isoPlain.date(from: text))!
+      precondition(abs(fast.timeIntervalSince(slow)) < 0.001, "\(text): \(fast) vs \(slow)")
+    }
+    // Anything else goes to the formatter: offsets, impossible dates, a space for T, an empty fraction.
+    for text in [
+      "2026-12-02T06:33:50+01:00", "2026-02-30T00:00:00Z", "2023-02-29T00:00:00Z", "2026-13-01T00:00:00Z",
+      "2026-12-02 06:33:50Z", "2026-12-02T24:00:00Z", "2026-12-02T06:33:50.Z", "2026-12-02T06:33:50.12aZ", "",
+      "2026-12-02", "0000-01-01T00:00:00Z", "2026-12-02T06:33:50.123",
+    ] { precondition(utcTimestamp(text) == nil, text) }
+    let stampCollector = Collector(environment: [:])
+    precondition(stampCollector.timestamp("2026-12-02T07:33:50+01:00") == isoPlain.date(from: "2026-12-02T06:33:50Z"))
+    precondition(stampCollector.timestamp("yesterday") == nil)
+    // Day and hour in Bratislava, stored per UTC hour, across both clock changes and New Year.
+    for (first, last) in [
+      ("2026-03-28T20:00:00Z", "2026-03-29T06:00:00Z"), ("2026-10-24T20:00:00Z", "2026-10-25T06:00:00Z"),
+      ("2025-12-31T21:00:00Z", "2026-01-01T03:00:00Z"),
+    ] {
+      var moment = isoPlain.date(from: first)!
+      while moment < isoPlain.date(from: last)! {
+        let local = stampCollector.localHour(moment)
+        precondition(
+          local.day == dayFormatter.string(from: moment) && local.hour == bratislava.component(.hour, from: moment))
+        moment += 17 * 60
+      }
+    }
+    // Through collect(): a record at 23:30:00.123Z is past midnight in Bratislava, on the next day at hour 0.
+    let night = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: night) }
+    let nightLogs = night.appendingPathComponent(".claude/projects/p")
+    try FileManager.default.createDirectory(at: nightLogs, withIntermediateDirectories: true)
+    let late: [String: Any] = [
+      "timestamp": "2026-11-05T23:30:00.123Z", "requestId": "late",
+      "message": ["id": "late", "model": "claude-opus-5", "usage": ["input_tokens": 7, "output_tokens": 3]],
+    ]
+    try String(data: try JSONSerialization.data(withJSONObject: late), encoding: .utf8)!
+      .write(to: nightLogs.appendingPathComponent("late.jsonl"), atomically: true, encoding: .utf8)
+    let nightData = Collector(environment: [:]).collect(home: night)
+    precondition(nightData.rows.map(\.date) == ["2026-11-06"] && nightData.skipped == 0)
+    precondition(nightData.hourly?.map(\.hour) == [0] && nightData.hourly?.first?.date == "2026-11-06")
+    print("PASS: log timestamps without the formatter, Bratislava day and hour per UTC hour")
   }
 }

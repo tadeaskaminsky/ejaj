@@ -45,7 +45,7 @@ The data refreshes every 30 seconds. The first scan of a long history can take a
 
 ### 3. The dashboard
 
-The switch next to the EJAJ mark picks the tab: **Overview**, **Calendar**, **Projects**, **Sessions**, **Records** or **Patterns**. The window remembers the last one. Each tab has a short help card that shows by itself the first time you open that tab, and after that from the **?** button. On the right are ?, Refresh (hover it to see when the logs were last read), the gear menu and Archive.
+The switch next to the EJAJ mark picks the tab: **Overview**, **Calendar**, **Projects**, **Sessions**, **Records** or **Patterns**. The window remembers the last one. Each tab has a short help card that shows by itself the first time you open that tab, and after that from the **?** button. On the right are ?, Refresh (hover it to see when the logs were last read; it turns only while a read you asked for runs), the gear menu and Archive.
 
 The two pickers under it decide what every tab shows. **Platform** is All, Claude or Codex. **Range** is Today, 7, 30 or 90 days, or All time. The Calendar tab moves by month, so it has no Range picker.
 

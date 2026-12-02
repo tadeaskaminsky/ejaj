@@ -474,6 +474,44 @@ func modelName(_ s: String) -> String {
 var bratislava: Calendar {
   var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Europe/Bratislava")!; return cal
 }
+// Reads a log timestamp of the form 2026-12-02T06:33:50.123Z, with or without the fraction. Both tools write every
+// record that way, and ISO8601DateFormatter, which reloads its locale data on each parse, took two thirds of a
+// refresh. nil for any other form, including a valid one with an offset, so the caller can hand it to the formatter.
+func utcTimestamp(_ text: String) -> Date? {
+  var text = text
+  return text.withUTF8 { b -> Date? in
+    let n = b.count
+    guard n >= 20, b[4] == 45, b[7] == 45, b[10] == 84, b[13] == 58, b[16] == 58, b[n - 1] == 90 else { return nil }
+    func number(_ from: Int, _ to: Int) -> Int? {
+      var value = 0
+      for i in from..<to {
+        let digit = Int(b[i]) - 48; guard (0...9).contains(digit) else { return nil }; value = value * 10 + digit
+      }
+      return value
+    }
+    guard let y = number(0, 4), let mo = number(5, 7), let d = number(8, 10), let h = number(11, 13),
+      let mi = number(14, 16), let s = number(17, 19), y >= 1, (1...12).contains(mo), h < 24, mi < 60, s < 60
+    else { return nil }
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+    guard d >= 1, d <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1] else { return nil }
+    var fraction = 0.0
+    if n > 20 {
+      guard b[19] == 46, n > 21 else { return nil }
+      var digits = 0, scale = 1.0
+      for i in 20..<(n - 1) {
+        let digit = Int(b[i]) - 48; guard (0...9).contains(digit) else { return nil }
+        // Microseconds at most: a 7th digit of nines would round up to the next second in a Double.
+        if scale < 1e6 { digits = digits * 10 + digit; scale *= 10 }
+      }
+      fraction = Double(digits) / scale
+    }
+    // Days from 1970-01-01 in the proleptic Gregorian calendar (Howard Hinnant's days_from_civil).
+    let yy = mo <= 2 ? y - 1 : y, era = yy / 400, yoe = yy - era * 400
+    let doy = (153 * (mo > 2 ? mo - 3 : mo + 9) + 2) / 5 + d - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days = era * 146_097 + doe - 719_468
+    return Date(timeIntervalSince1970: Double(days * 86_400 + h * 3_600 + mi * 60 + s) + fraction)
+  }
+}
 let dayFormatter: DateFormatter = {
   let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX");
   f.timeZone = TimeZone(identifier: "Europe/Bratislava"); return f
@@ -687,10 +725,19 @@ final class Collector: @unchecked Sendable {
   private var lastRevision = -1
   private var cachedDataset: Dataset?
   private(set) var scans = 0
-  let iso: ISO8601DateFormatter = {
-    let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
-  }()
   let plainISO = ISO8601DateFormatter()
+  func timestamp(_ text: String) -> Date? { utcTimestamp(text) ?? isoDate(text) }
+  // Bratislava is a whole number of hours off UTC, so every record in one UTC hour has the same local day and hour.
+  // Kept across refreshes: a year of use is under 9,000 entries.
+  private var localHours: [Int: (day: String, hour: Int)] = [:]
+  private let localCalendar = bratislava
+  func localHour(_ date: Date) -> (day: String, hour: Int) {
+    let key = Int((date.timeIntervalSince1970 / 3_600).rounded(.down))
+    if let known = localHours[key] { return known }
+    let start = Date(timeIntervalSince1970: Double(key) * 3_600)
+    let value = (day: dayFormatter.string(from: start), hour: localCalendar.component(.hour, from: start))
+    localHours[key] = value; return value
+  }
   func integer(_ o: [String: Any], _ key: String) -> Int { max(0, (o[key] as? NSNumber)?.intValue ?? 0) }
   func lines(_ url: URL, _ block: ([String: Any]) -> Void) {
     guard let h = try? FileHandle(forReadingFrom: url) else { unreadable += 1; return }; defer { try? h.close() }
@@ -884,8 +931,7 @@ final class Collector: @unchecked Sendable {
     searches: Int = 0, session: String? = nil, cwd: String? = nil
   ) {
     guard ts.count >= 10 else { skipped += 1; return }
-    let date = iso.date(from: ts) ?? plainISO.date(from: ts)
-    guard let d = date else { skipped += 1; return }; let day = dayFormatter.string(from: d)
+    guard let d = timestamp(ts) else { skipped += 1; return }; let (day, hour) = localHour(d)
     func count(_ row: inout UsageRow) {
       row.input += max(0, vals[0]); row.cached += max(0, vals[1]); row.write += max(0, vals[2])
       row.write1h += max(0, vals[3]); row.output += max(0, vals[4]); row.requests += 1
@@ -894,8 +940,7 @@ final class Collector: @unchecked Sendable {
     var r = UsageRow(date: day, provider: provider, model: model, source: source, tier: tier)
     r = groups[r.id] ?? r; count(&r); groups[r.id] = r
     var h = UsageRow(
-      date: day, provider: provider, model: model, source: source, hour: bratislava.component(.hour, from: d),
-      tier: tier)
+      date: day, provider: provider, model: model, source: source, hour: hour, tier: tier)
     h = hourGroups[h.id] ?? h; count(&h); hourGroups[h.id] = h
     guard let session, !session.isEmpty else { return }
     let key = provider + "|" + session
@@ -953,7 +998,7 @@ final class Collector: @unchecked Sendable {
     claudeCache = claudeCache.filter { stamps[$0.key] != nil }
     let codexLogs = codexFiles.map { ($0, codexRecords($0, stamp: stamps[$0.path])) }
     let startTier = Collector.startTiers(
-      codexLogs.map { $0.1 }, date: { self.iso.date(from: $0) ?? self.plainISO.date(from: $0) })
+      codexLogs.map { $0.1 }, date: { self.timestamp($0) })
     for (index, (path, records)) in codexLogs.enumerated() {
       // While Codex compresses, a rollout exists as .jsonl and .jsonl.zst; both must name the same session.
       var prev: [String: Int] = [:]; var model: String?; var fast = startTier[index]

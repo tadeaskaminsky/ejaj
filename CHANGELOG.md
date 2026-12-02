@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.22.2 (2026-12-02)
+
+- Uses far less energy. While Claude Code or Codex was running, every 30-second read kept a whole CPU core busy for about 5 seconds, and macOS listed EJAJ under Using Significant Energy. Two thirds of that went into reading the timestamp of every record with ISO8601DateFormatter. EJAJ now reads the timestamp form both tools write itself, and works out the Bratislava day and hour once per hour instead of once per record. With this Mac's history (about 4.5 GB of logs) a read takes about 0.75 s instead of 5.1 s, and the totals for every past day come out the same.
+- The Refresh icon turns only for a read you asked for, from the button, the menu or a session folder change, no longer for the reads every 30 seconds. Its turning redrew the whole dashboard for as long as the read took. A click during a read now reads once more when that read ends, so new tokens show up right away. Before, the button was greyed out until the read ended.
+- history.json is rewritten only when the logs or the session folders changed, not on every read.
+- Checked: build and all tests. A new test compares the timestamp reader with ISO8601DateFormatter, and the hourly day and hour with the old calculation across both clock changes and New Year, and checks that a record at 23:30 UTC in November counts on the next day. A timing harness ran the old and the new collector on this Mac's real logs: 7 reads at 5.0–5.3 s against 11 at 0.64–1.42 s, with identical daily and hourly rows before today. Reviewers fuzzed the reader against the formatter on 700,000 random strings without a difference above 1 ms. Not checked: the energy figure in macOS and the icon on screen, which only the installed app shows.
+
 ## 1.22.1 (2026-11-30)
 
 - Smoother glass. Switching to Sessions no longer stalls: the All sessions table builds only the rows on screen instead of every session at once. Its first frame now takes about 3.5 ms instead of 25 ms, measured with this Mac's 474 sessions.

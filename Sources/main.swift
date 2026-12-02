@@ -119,7 +119,7 @@ final class QuickPanel: NSPanel {
       }
     }
   }
-  @objc func refresh() { store.refresh() }
+  @objc func refresh() { store.refresh(byUser: true) }
   @objc func archive() { store.archive() }
   @objc func toggleLogin() { store.launchAtLogin.toggle() }
   @objc func openDashboard() {
