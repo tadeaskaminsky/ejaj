@@ -80,12 +80,29 @@ import Foundation
       let sum = limitSummary([w(999, 90), w(10, 50), w(30, 100), w(0, nil, tokens: 0), w(20, 40), w(40, 20)])
       precondition(sum.weeks == 4 && sum.averageCost == 25 && sum.dearest == 40, "\(sum)")
       precondition(sum.peaks == 4 && sum.full == 1 && sum.averagePeak == 52.5)
-      precondition(sum.medianLimit == 40 && sum.cheapestLimit == 20 && sum.dearestLimit == 200, "\(sum)")
+      precondition(median([3, 1, 2]) == 2 && median([4, 1, 3, 2]) == 2.5 && median([]) == nil)
       precondition(limitSummary([w(5, 50)]) == LimitSummary())
+      // Weeks not read get an estimate from the median whole-limit cost of the weeks read at 20 % or more: here 60 %
+      // for 30 and 50 % for 40 give 50 and 80, so 65. A week read at 10 % doesn't count, an empty week gets none.
+      // A week with tokens but no priced use gets none.
+      var free = w(0, nil); free.unpriced = true
+      let (est, rate) = estimatePeaks([w(30, 60), w(40, 50), w(1, 10), w(13, nil), w(0, nil, tokens: 0), free])
+      precondition(rate == LimitRate(median: 65, cheapest: 50, dearest: 80, weeks: 2), "\(String(describing: rate))")
+      precondition(est[3].estimate == 20 && est[4].estimate == nil && est[0].estimate == nil && est[5].estimate == nil)
+      precondition(estimatePeaks([w(5, 10), w(9, nil)]).rate == nil)
+      // The median, out of order and with an outlier: 300, 40 and 50 give 50, where the mean would give 130.
+      precondition(limitRate([w(150, 50), w(20, 50), w(25, 50)])?.median == 50)
+      // 20 % counts and 19 % doesn't.
+      precondition(limitRate([w(10, 20), w(19, 19)]) == LimitRate(median: 50, cheapest: 50, dearest: 50, weeks: 1))
+      // A week at 100 % counts only when no other week was read at 20 % or more.
+      precondition(limitRate([w(30, 60), w(200, 100)])?.median == 50)
+      precondition(limitRate([w(200, 100)])?.median == 200)
+      // Also when the other weeks have no priced use.
+      precondition(limitRate([w(0, 60), w(200, 100)])?.median == 200)
       // No usage at all still gives the week that is running.
       let none = limitWeeks(hourly: [], reset: reset, peaks: [], now: reset.addingTimeInterval(-60))
       precondition(none.count == 1 && none[0].start == reset.addingTimeInterval(-604_800))
-      print("PASS: weekly limit windows, their peaks and the cost of a whole limit")
+      print("PASS: weekly limit windows, their peaks, the cost of a whole limit and estimates for weeks not read")
     }
     print("PASS: exact token formatting, ECB rate parsing, conversion direction, invalid rates")
     for (id, name) in [

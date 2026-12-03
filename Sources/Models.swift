@@ -1365,7 +1365,7 @@ let helpTopics: [String: HelpTopic] = [
     title: "Limits",
     lines: [
       "One row per Claude weekly limit, from one reset to the next, newest first. It counts Claude Code only and all time, so it has no Platform or Range picker.",
-      "Limit used is the highest share of the week EJAJ read in it. EJAJ keeps each week's peak from the day it first read the limit, so older weeks say \"not read\".",
+      "Limit used is the highest share of the week EJAJ read in it, kept for good from the day it first read the limit. Older weeks show a faint ~ estimate: their API cost at the median cost of a whole limit over the weeks read at 20 % or more, the same figure as the A whole limit card.",
       "API cost is what Claude Code spent that week at API prices, and Per whole limit what 100 % would have cost at that rate. Use on claude.ai or in the desktop app also fills the limit, so it errs low.",
     ]),
   "quick": HelpTopic(

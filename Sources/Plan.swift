@@ -495,6 +495,37 @@ struct LimitWeek: Equatable {
   var peak: Double? = nil  // the highest weekly percentage read in it, when EJAJ was reading then
   // What a whole weekly limit cost at this week's rate. Below 5 % the whole-percent rounding swamps it.
   var perLimit: Double? { peak.flatMap { $0 >= 5 && cost > 0 ? cost * 100 / $0 : nil } }
+  // For a week EJAJ didn't read: the share of the limit its API cost comes to at the rate of the weeks it did.
+  var estimate: Double? = nil
+}
+// The middle value, or the mean of the two middle ones.
+func median(_ values: [Double]) -> Double? {
+  let v = values.sorted()
+  return v.isEmpty ? nil : (v[(v.count - 1) / 2] + v[v.count / 2]) / 2
+}
+// What a whole weekly limit costs, for the card and the estimates alike: the median over the weeks read at 20 % or
+// more (the running one too), where whole-percent rounding no longer swings it. Weeks that hit 100 % count only when
+// there are no others: the figure stops there while extra usage goes on costing.
+struct LimitRate: Equatable { var median: Double; var cheapest: Double; var dearest: Double; var weeks: Int }
+func limitRate(_ weeks: [LimitWeek]) -> LimitRate? {
+  let read = weeks.filter { ($0.peak ?? 0) >= 20 }
+  let open = read.filter { ($0.peak ?? 0) < 100 }.compactMap(\.perLimit)
+  let rates = (open.isEmpty ? read.compactMap(\.perLimit) : open).sorted()
+  guard let mid = median(rates), let low = rates.first, let high = rates.last else { return nil }
+  return LimitRate(median: mid, cheapest: low, dearest: high, weeks: rates.count)
+}
+// The weeks with an estimate for each one EJAJ didn't read: its API cost at the rate. It assumes the limit stood where
+// it stands now, and use outside Claude Code isn't in the cost, so it is only a guide. A week with no priced use gets
+// none, as its cost says nothing.
+func estimatePeaks(_ weeks: [LimitWeek]) -> (weeks: [LimitWeek], rate: LimitRate?) {
+  guard let rate = limitRate(weeks) else { return (weeks, nil) }
+  return (
+    weeks.map { w in
+      var w = w
+      if w.peak == nil, w.cost > 0 { w.estimate = w.cost * 100 / rate.median }
+      return w
+    }, rate
+  )
 }
 // The weekly windows back to the first Claude usage, newest first. The newest ends at `reset`, moved on by whole weeks
 // when it is already past `now`, so usage after a stale reset still lands in a window. Each earlier one ends a week
@@ -532,23 +563,19 @@ func limitWeeks(hourly: [UsageRow], reset: Date, peaks: [WeekPeak], now: Date) -
   return weeks
 }
 
-// The cards above the Limits table, over the finished weeks with Claude usage (the running one left out).
+// The first two cards above the Limits table, over the finished weeks with Claude usage (the running one left out).
+// The third is the LimitRate.
 struct LimitSummary: Equatable {
   var weeks = 0; var averageCost: Double? = nil; var dearest: Double? = nil
   var peaks = 0; var averagePeak: Double? = nil; var full = 0
-  var medianLimit: Double? = nil; var cheapestLimit: Double? = nil; var dearestLimit: Double? = nil
 }
 func limitSummary(_ weeks: [LimitWeek]) -> LimitSummary {
   let past = weeks.dropFirst().filter { $0.tokens > 0 }
-  let peaks = past.compactMap(\.peak), limits = past.compactMap(\.perLimit).sorted()
+  let peaks = past.compactMap(\.peak)
   var s = LimitSummary(weeks: past.count, peaks: peaks.count, full: peaks.filter { $0 >= 100 }.count)
   if !past.isEmpty {
     s.averageCost = past.reduce(0) { $0 + $1.cost } / Double(past.count); s.dearest = past.map(\.cost).max()
   }
   if !peaks.isEmpty { s.averagePeak = peaks.reduce(0, +) / Double(peaks.count) }
-  if !limits.isEmpty {
-    s.medianLimit = (limits[(limits.count - 1) / 2] + limits[limits.count / 2]) / 2
-    s.cheapestLimit = limits.first; s.dearestLimit = limits.last
-  }
   return s
 }

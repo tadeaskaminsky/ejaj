@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.24.0 (2026-12-03)
+
+- Weeks of the Limits tab from before EJAJ kept the weekly readings no longer just say "not read". They show a faint estimate with a `~`: the week's API cost at what a whole limit costs. Neither the plan's endpoint nor Claude Code keeps older readings, so this is the closest there is. Hover it for the rate and how many weeks it rests on. A week whose models have no price gets no estimate, and one only partly priced has a `*`.
+- The A whole limit card and the estimates use one figure: the median over the weeks read at 20 % or more, the running one included. Weeks that hit 100 % count only when there are no others, because the figure stops there while extra usage goes on costing. Before, the card took every finished week read at 5 % or more.
+- Weeks without any Claude Code use show "–" in place of a percentage.
+- Checked: build and all tests (new ones cover the rate, its median, the 20 % and 100 % rules and weeks without a price), and the tab rendered from this Mac's history and its real readings. Not checked: hovering the estimates in the running app.
+
 ## 1.23.0 (2026-12-03)
 
 - New **Limits** tab: one row per Claude weekly limit, from one reset to the next, newest first. Each row shows the Claude Code tokens and API cost of that week, how far the limit got, and what a whole limit (100 %) cost at that week's rate. Cards on top give the average finished week, the average peak and the median cost of a whole limit. It counts Claude Code only, over all time from Count from, so the tab has no Platform or Range picker.
