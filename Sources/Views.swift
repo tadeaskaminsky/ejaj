@@ -376,12 +376,10 @@ private let slovakTime: DateFormatter = {
     didSet { UserDefaults.standard.set(try? JSONEncoder().encode(weekPeakLog), forKey: "weekPeaks") }
   }
   // Every weekly window back to the first Claude usage, newest first. nil until EJAJ has read a weekly reset once.
-  // Weeks EJAJ didn't read carry an estimate, and `rate` is the cost of a whole limit it is based on.
-  func limitWeekHistory() -> (weeks: [LimitWeek], rate: LimitRate?)? {
+  func limitWeekHistory() -> [LimitWeek]? {
     guard let reset = plan?.weekly?.resetsAt ?? weekPeakLog.last?.reset else { return nil }
-    return estimatePeaks(
-      limitWeeks(
-        hourly: counted(dataset?.hourly ?? [], from: countFrom), reset: reset, peaks: weekPeakLog, now: Date()))
+    return limitWeeks(
+      hourly: counted(dataset?.hourly ?? [], from: countFrom), reset: reset, peaks: weekPeakLog, now: Date())
   }
   // When the 5-hour and weekly limits run out at the current pace. Measured at the last read, not at the clock, so
   // the time doesn't creep later between reads while `used` stands still.
@@ -2311,7 +2309,7 @@ struct LimitsView: View {
     LimitsView.day.string(from: roundedToMinute(w.start)) + " – " + LimitsView.day.string(from: roundedToMinute(w.end))
   }
   var body: some View {
-    if let (weeks, rate) = store.limitWeekHistory() {
+    if let weeks = store.limitWeekHistory() {
       let sum = limitSummary(weeks), money = { (v: Double?) in v.map(store.money) ?? "–" }
       VStack(alignment: .leading, spacing: 16) {
         HStack(spacing: 16) {
@@ -2322,12 +2320,13 @@ struct LimitsView: View {
             title: "Average peak", value: sum.averagePeak.map { String(format: "%.0f %%", $0) } ?? "–", parts: [],
             details: [("Weeks with readings", exact(sum.peaks)), ("Weeks at 100 %", exact(sum.full))])
           Total(
-            title: "A whole limit", value: rate.map { "≈ " + store.money($0.median) } ?? "–",
-            subtitle: rate.map { "median of \($0.weeks) week\($0.weeks == 1 ? "" : "s") read at 20 % or more" },
-            parts: [],
-            details: [("Cheapest week's rate", money(rate?.cheapest)), ("Dearest week's rate", money(rate?.dearest))])
+            title: "A whole limit", value: sum.medianLimit.map { "≈ " + store.money($0) } ?? "–",
+            subtitle: sum.medianLimit == nil ? nil : "median of the weeks with readings", parts: [],
+            details: [
+              ("Cheapest week's rate", money(sum.cheapestLimit)), ("Dearest week's rate", money(sum.dearestLimit)),
+            ])
         }.fixedSize(horizontal: false, vertical: true)
-        table(weeks, rate: rate)
+        table(weeks)
       }
     } else {
       Panel {
@@ -2335,7 +2334,7 @@ struct LimitsView: View {
       }
     }
   }
-  @ViewBuilder private func table(_ weeks: [LimitWeek], rate: LimitRate?) -> some View {
+  @ViewBuilder private func table(_ weeks: [LimitWeek]) -> some View {
     let green = Color(red: 0.30, green: 0.74, blue: 0.45)
     let maxCost = weeks.map(\.cost).max() ?? 0
     Panel {
@@ -2369,7 +2368,7 @@ struct LimitsView: View {
               .help(
                 LimitsView.stamp.string(from: roundedToMinute(w.start)) + " – "
                   + LimitsView.stamp.string(from: roundedToMinute(w.end)))
-            gauge(w, rate: rate).frame(width: 170, alignment: .leading)
+            gauge(w).frame(width: 170, alignment: .leading)
             HStack(spacing: 12) {
               Text(store.money(w.cost) + (w.unpriced ? "*" : ""))
                 .font(.system(size: 17, weight: .semibold, design: .rounded).monospacedDigit())
@@ -2393,35 +2392,22 @@ struct LimitsView: View {
   }
   // How far the limit got, as a bar out of 100 %. The current week shows where it stands now. Colours as in the Claude
   // week banner: red at the limit, blue for a week used well, orange for a good part of it left unused.
-  @ViewBuilder private func gauge(_ w: LimitWeek, rate: LimitRate?) -> some View {
-    if let value = w.peak ?? w.estimate {
-      // An estimate is drawn faint, with a ~, so it never passes for a reading.
-      let color = value >= 100 ? LimitsView.red : value >= 85 ? blue : orange, faint = w.peak == nil
+  @ViewBuilder private func gauge(_ w: LimitWeek) -> some View {
+    if let peak = w.peak {
+      let color = peak >= 100 ? LimitsView.red : peak >= 85 ? blue : orange
       HStack(spacing: 8) {
-        Capsule().fill(color.opacity(faint ? 0.12 : 0.25)).frame(width: 100, height: 6).overlay(alignment: .leading) {
-          Capsule().fill(color.opacity(faint ? 0.45 : 1)).frame(width: 100 * min(value, 100) / 100, height: 6)
+        Capsule().fill(color.opacity(0.25)).frame(width: 100, height: 6).overlay(alignment: .leading) {
+          Capsule().fill(color).frame(width: 100 * min(peak, 100) / 100, height: 6)
         }
-        Text((faint ? "~" : "") + String(format: "%.0f %%", value) + (faint && w.unpriced ? "*" : ""))
-          .font(.system(size: 13, weight: faint ? .regular : .semibold).monospacedDigit())
-          .foregroundStyle(faint ? color.opacity(0.7) : color)
-      }.help(faint ? estimateHelp(w, rate) : "The highest share of the weekly limit EJAJ read that week")
+        Text(String(format: "%.0f %%", peak)).font(.system(size: 13, weight: .semibold).monospacedDigit())
+          .foregroundStyle(color)
+      }
     } else if w.tokens == 0 {
       Text("–").font(.system(size: 12)).foregroundStyle(muted)
     } else {
       Text("not read").font(.system(size: 12)).foregroundStyle(muted)
-        .help(
-          w.cost > 0
-            ? "EJAJ wasn't reading the limit that week, and no week read at 20 % or more gives a rate to estimate it."
-            : "EJAJ wasn't reading the limit that week, and none of its models has a price to estimate it from.")
+        .help("EJAJ wasn't reading the limit that week. It keeps each week's peak from now on.")
     }
-  }
-  private func estimateHelp(_ w: LimitWeek, _ rate: LimitRate?) -> String {
-    guard let rate else { return "" }
-    let basis =
-      rate.weeks == 1 ? "the one week it read at 20 % or more" : "the median of \(rate.weeks) weeks it read at 20 % or more"
-    return "Estimated: EJAJ wasn't reading the limit that week, so this is its API cost at " + store.money(rate.median)
-      + " per whole limit, " + basis + ". Use outside Claude Code and any change to the limit since aren't in it."
-      + (w.unpriced ? " Models without a price are left out, so it is too low." : "")
   }
 }
 struct NoSessions: View {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.25.0 (2026-12-03)
+
+- The Limits tab shows only what EJAJ actually read again. The `~` estimates for older weeks from 1.24.0 are gone: weeks from before EJAJ kept the readings say "not read", and the A whole limit card is back to the median of the finished weeks read at 5 % or more.
+- Weeks without any Claude Code use show "–" in place of "not read".
+- Checked: build and all tests, and the tab rendered from this Mac's history and its real readings.
+
 ## 1.24.0 (2026-12-03)
 
 - Weeks of the Limits tab from before EJAJ kept the weekly readings no longer just say "not read". They show a faint estimate with a `~`: the week's API cost at what a whole limit costs. Neither the plan's endpoint nor Claude Code keeps older readings, so this is the closest there is. Hover it for the rate and how many weeks it rests on. A week whose models have no price gets no estimate, and one only partly priced has a `*`.
