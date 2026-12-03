@@ -45,9 +45,9 @@ The data refreshes every 30 seconds. The first scan of a long history can take a
 
 ### 3. The dashboard
 
-The switch next to the EJAJ mark picks the tab: **Overview**, **Calendar**, **Projects**, **Sessions**, **Records** or **Patterns**. The window remembers the last one. Each tab has a short help card that shows by itself the first time you open that tab, and after that from the **?** button. On the right are ?, Refresh (hover it to see when the logs were last read; it turns only while a read you asked for runs), the gear menu and Archive.
+The switch next to the EJAJ mark picks the tab: **Overview**, **Calendar**, **Projects**, **Sessions**, **Records**, **Patterns** or **Limits**. The window remembers the last one. Each tab has a short help card that shows by itself the first time you open that tab, and after that from the **?** button. On the right are ?, Refresh (hover it to see when the logs were last read; it turns only while a read you asked for runs), the gear menu and Archive.
 
-The two pickers under it decide what every tab shows. **Platform** is All, Claude or Codex. **Range** is Today, 7, 30 or 90 days, or All time. The Calendar tab moves by month, so it has no Range picker.
+The two pickers under it decide what every tab shows. **Platform** is All, Claude or Codex. **Range** is Today, 7, 30 or 90 days, or All time. The Calendar tab moves by month, so it has no Range picker, and Limits counts Claude Code over all time, so it has neither.
 
 Overview has the token, API cost and cache totals and a chart per day (per hour for Today). The Tokens/Cost switch above the chart picks what it measures. Hover the chart to see a day's figures underneath. With both platforms shown, a thin bar under each total splits it between Claude and Codex. If a model has no known price, the API cost card says how many tokens that leaves out.
 
@@ -72,7 +72,7 @@ Click a day to see its totals per tool, its hour-by-hour chart and two banners:
 
 Both banners use the same scale. Way above average is 1.5x or more, Above is over 1.1x, Average is 0.9x to 1.1x, Below is 0.5x to 0.9x, and Way below is anything less. Days and weeks with no cost at all are left out of the averages. The Platform picker applies to the calendar too, so with Claude selected you compare Claude with Claude.
 
-### 5. Projects, Sessions, Records and Patterns
+### 5. Projects, Sessions, Records, Patterns and Limits
 
 **Projects** lists what each project cost in the chosen range and platform, most expensive first. A bar shows how it compares with the top project. Under each name you see how many sessions it had and how many tokens they used. Hover a row to see the project's folder.
 
@@ -89,6 +89,8 @@ Titles are the ones you see in the apps: the name you gave a Claude Code session
 **Records** lists the ten most expensive days, weeks or months, picked with **Days**, **Weeks** and **Months** where the range picker usually is. Weeks run Monday to Sunday. Records ignore the range but start at Count from like everything else, and the Claude and Codex switch still applies. The day, week or month you're in is green with a TODAY, THIS WEEK or THIS MONTH badge, and when today is among the ten dearest days the quick view says which place it holds. Click a record for its cost, tokens and a table of the sessions that ran in it, each with only what it cost then. If part of the cost belongs to no session, a line under the table says how much. Click a session to see its breakdown for that period alone. The Sessions tab shows the whole session.
 
 **Patterns** shows when in the week the money goes. Each square is one hour of a weekday, darker for more spent in the chosen range. On the right is each weekday's total, and under the grid each hour's total. Hover a square for its cost, the average for one such day, its tokens and requests. With Today chosen, Patterns shows only today instead: one larger tile per hour with its cost written in, the current hour ringed and the hours still to come outlined.
+
+**Limits** has one row per Claude weekly limit, from one reset to the next, newest first, so you can see what each week of the plan went through. Each row gives the Claude Code tokens and API cost of that week, how far the limit got, and what a whole limit (100 %) cost at that week's rate. The week you're in is green, and its limit is where it stands now. EJAJ keeps the highest reading of each week from the first day it reads the limit (and the 7 days of readings it already has), so earlier weeks say "not read" in place of a percentage and have no whole-limit figure. The cards on top give the average finished week, the average peak and the median cost of a whole limit. The tab counts Claude Code only and all time from Count from, so it has no Platform or Range picker. The weeks are counted back from the current reset in steps of 7 days. When Anthropic moves the reset to another day, EJAJ uses the resets it stored to keep the earlier weeks on the boundaries they really had. An early reset that cuts a week short leaves the plain 7-day steps. Use on claude.ai or in the desktop app also fills the limit without adding Claude Code tokens, so the whole-limit cost errs low.
 
 **Notifications.** EJAJ tells you, in Slovak like the quick view, when today becomes your most expensive day ever (once a day, after at least five earlier days of use), when the Claude week is on pace to run out before it resets (from half the limit on) and when it is 90 % used (each once a week), and when a new EJAJ is out (once per version). macOS asks for permission the first time; a notice it couldn't show comes again once you allow them. A click opens the dashboard. **Notifications** in the gear menu turns them off.
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.23.0 (2026-12-03)
+
+- New **Limits** tab: one row per Claude weekly limit, from one reset to the next, newest first. Each row shows the Claude Code tokens and API cost of that week, how far the limit got, and what a whole limit (100 %) cost at that week's rate. Cards on top give the average finished week, the average peak and the median cost of a whole limit. It counts Claude Code only, over all time from Count from, so the tab has no Platform or Range picker.
+- EJAJ now keeps the highest weekly reading of every week for good, starting with the 7 days of readings it already had. Older weeks say "not read" where the percentage would be. If the stored peaks ever fail to load, they are set aside instead of being overwritten.
+- When Anthropic moves the reset to another day, the earlier weeks keep the boundaries they really had, taken from the stored resets. An early reset that cuts a week short leaves plain 7-day steps.
+- Checked: build and all tests (new ones cover the windows, a moved reset, an early reset, the peaks and the cards), and the tab rendered from this Mac's history with live plan numbers. Not checked: clicking through the tab in the running app.
+
 ## 1.22.3 (2026-12-02)
 
 - The calendar follows the Tokens/Cost switch. With Tokens picked, each day shows its tokens (182.7 M) instead of its cost, and the shading, the flame of the month's biggest day and the Claude/Codex bar go by tokens too. Before, the switch changed only the chosen day's hourly chart, so the days showed money under Tokens. The day and week banners still compare cost.

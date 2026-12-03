@@ -314,6 +314,20 @@ func addPlanSample(_ samples: [PlanSample], _ limits: PlanLimits, at now: Date) 
   ]
 }
 enum LimitKind { case fiveHour, weekly }
+// Claude's hourly rows with the moment each hour starts, in whole Bratislava hours.
+func claudeHours(_ hourly: [UsageRow]) -> [(row: UsageRow, start: Date)] {
+  let cal = bratislava
+  var days: [String: Date] = [:]
+  return hourly.compactMap { r in
+    guard r.provider == "claude", let hour = r.hour, let day = days[r.date] ?? dayFormatter.date(from: r.date),
+      let start = cal.date(bySettingHour: hour, minute: 0, second: 0, of: day)
+    else { return nil }
+    days[r.date] = day
+    return (r, start)
+  }
+}
+// The API gives resets as 05:59:59.6, so they are compared and shown by the minute.
+func roundedToMinute(_ d: Date) -> Date { Date(timeIntervalSince1970: (d.timeIntervalSince1970 / 60).rounded() * 60) }
 // How many Claude Code tokens a whole limit holds, from the hours whose start and end both have a reading of the
 // same window: the tokens of those hours over the points the limit rose in them. Hours are whole Bratislava hours,
 // as the hourly rows count them, and only those the dataset has fully read (ending by `through`) count. Usage
@@ -339,13 +353,7 @@ func limitCapacity(
       .min { abs($0.at.timeIntervalSince(t)) < abs($1.at.timeIntervalSince(t)) }
   }
   var byHour: [TimeInterval: (tokens: Double, output: Double)] = [:]
-  let cal = bratislava
-  var days: [String: Date] = [:]
-  for r in hourly where r.provider == "claude" {
-    guard let hour = r.hour, let day = days[r.date] ?? dayFormatter.date(from: r.date),
-      let start = cal.date(bySettingHour: hour, minute: 0, second: 0, of: day)
-    else { continue }
-    days[r.date] = day
+  for (r, start) in claudeHours(hourly) {
     let old = byHour[start.timeIntervalSince1970] ?? (0, 0)
     byHour[start.timeIntervalSince1970] = (old.tokens + Double(r.tokens), old.output + Double(r.output))
   }
@@ -456,4 +464,91 @@ func limitText(_ w: PlanWindow, _ f: LimitForecast?, now: Date, time: @escaping 
     return ("Dôjde ~\(minute(out)), o \(untilText(out.timeIntervalSince(now))). Reset až \(minute(reset)).", .runsOut)
   }
   return ("Vydrží do resetu \(minute(reset)), skončíš na ~\(Int(min(f.atReset, 100).rounded())) %.", .lasts)
+}
+
+// The highest weekly percentage read in each weekly window, kept for good (one entry a week), so the Limits tab can
+// say how far each past week got after the 7 days of readings are gone.
+struct WeekPeak: Codable, Equatable { var reset: Date; var peak: Double }
+// The peaks with a reading added: it raises the entry of the same window (the same reset, give or take 10 minutes) or
+// starts a new one.
+func addWeekPeak(_ peaks: [WeekPeak], used: Double, reset: Date) -> [WeekPeak] {
+  var out = peaks
+  if let i = out.firstIndex(where: { abs($0.reset.timeIntervalSince(reset)) < 600 }) {
+    out[i].peak = max(out[i].peak, used)
+  } else {
+    out.append(WeekPeak(reset: reset, peak: used))
+  }
+  return out.sorted { $0.reset < $1.reset }
+}
+// The peaks the readings of the last 7 days hold, for a first run of the Limits tab.
+func weekPeaks(from samples: [PlanSample], into peaks: [WeekPeak] = []) -> [WeekPeak] {
+  samples.reduce(peaks) { p, s in
+    guard let week = s.week, let reset = s.weekReset else { return p }
+    return addWeekPeak(p, used: week, reset: reset)
+  }
+}
+
+// One weekly-limit window, reset to reset, with what Claude Code used in it.
+struct LimitWeek: Equatable {
+  var start: Date; var end: Date
+  var tokens = 0; var output = 0; var cost = 0.0; var unpriced = false
+  var peak: Double? = nil  // the highest weekly percentage read in it, when EJAJ was reading then
+  // What a whole weekly limit cost at this week's rate. Below 5 % the whole-percent rounding swamps it.
+  var perLimit: Double? { peak.flatMap { $0 >= 5 && cost > 0 ? cost * 100 / $0 : nil } }
+}
+// The weekly windows back to the first Claude usage, newest first. The newest ends at `reset`, moved on by whole weeks
+// when it is already past `now`, so usage after a stale reset still lands in a window. Each earlier one ends a week
+// before the next, or at the stored reset nearest that point when there is one within half a week: a reset that moved
+// keeps the weeks before it on the boundaries they really had. A stored reset between that one and the end means the
+// week was cut short (an early reset), so the plain week back holds then. Hourly rows count in the window their hour
+// starts in.
+func limitWeeks(hourly: [UsageRow], reset: Date, peaks: [WeekPeak], now: Date) -> [LimitWeek] {
+  let week: TimeInterval = 604_800
+  var anchor = roundedToMinute(reset)
+  while anchor <= now { anchor.addTimeInterval(week) }
+  let hours = claudeHours(hourly), known = peaks.map { roundedToMinute($0.reset) }
+  var ends = [anchor]
+  if let first = hours.map(\.start).min() {
+    while let end = ends.last, end > first {
+      let guess = end.addingTimeInterval(-week)
+      let near = known.filter { abs($0.timeIntervalSince(guess)) < week / 2 }
+        .min { abs($0.timeIntervalSince(guess)) < abs($1.timeIntervalSince(guess)) }
+      let cut = near.map { n in known.contains { $0 > n && $0 < end.addingTimeInterval(-600) } } ?? true
+      ends.append(cut ? guess : near!)
+    }
+  } else {
+    ends.append(anchor.addingTimeInterval(-week))
+  }
+  var weeks = zip(ends.dropFirst(), ends).map { start, end in
+    LimitWeek(
+      start: start, end: end,
+      peak: peaks.filter { abs(roundedToMinute($0.reset).timeIntervalSince(end)) < 1_800 }.map(\.peak).max())
+  }
+  for (r, start) in hours {
+    guard let i = weeks.firstIndex(where: { start >= $0.start && start < $0.end }) else { continue }
+    weeks[i].tokens += r.tokens; weeks[i].output += r.output
+    if let c = r.cost { weeks[i].cost += c } else if r.tokens > 0 { weeks[i].unpriced = true }
+  }
+  return weeks
+}
+
+// The cards above the Limits table, over the finished weeks with Claude usage (the running one left out).
+struct LimitSummary: Equatable {
+  var weeks = 0; var averageCost: Double? = nil; var dearest: Double? = nil
+  var peaks = 0; var averagePeak: Double? = nil; var full = 0
+  var medianLimit: Double? = nil; var cheapestLimit: Double? = nil; var dearestLimit: Double? = nil
+}
+func limitSummary(_ weeks: [LimitWeek]) -> LimitSummary {
+  let past = weeks.dropFirst().filter { $0.tokens > 0 }
+  let peaks = past.compactMap(\.peak), limits = past.compactMap(\.perLimit).sorted()
+  var s = LimitSummary(weeks: past.count, peaks: peaks.count, full: peaks.filter { $0 >= 100 }.count)
+  if !past.isEmpty {
+    s.averageCost = past.reduce(0) { $0 + $1.cost } / Double(past.count); s.dearest = past.map(\.cost).max()
+  }
+  if !peaks.isEmpty { s.averagePeak = peaks.reduce(0, +) / Double(peaks.count) }
+  if !limits.isEmpty {
+    s.medianLimit = (limits[(limits.count - 1) / 2] + limits[limits.count / 2]) / 2
+    s.cheapestLimit = limits.first; s.dearestLimit = limits.last
+  }
+  return s
 }

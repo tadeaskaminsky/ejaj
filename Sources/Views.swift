@@ -359,6 +359,28 @@ private let slovakTime: DateFormatter = {
   {
     didSet { UserDefaults.standard.set(try? JSONEncoder().encode(planSamples), forKey: "planSamples") }
   }
+  // The highest weekly percentage of each weekly window, kept for good for the Limits tab. A first run fills it from
+  // the 7 days of readings.
+  // Peaks that don't decode are set aside under weekPeaks.unreadable before the next read overwrites them.
+  @Published var weekPeakLog: [WeekPeak] = {
+    let defaults = UserDefaults.standard, data = defaults.data(forKey: "weekPeaks")
+    let saved = data.flatMap { try? JSONDecoder().decode([WeekPeak].self, from: $0) }
+    if let data, saved == nil, defaults.data(forKey: "weekPeaks.unreadable") == nil {
+      defaults.set(data, forKey: "weekPeaks.unreadable")
+    }
+    let samples =
+      defaults.data(forKey: "planSamples").flatMap { try? JSONDecoder().decode([PlanSample].self, from: $0) } ?? []
+    return weekPeaks(from: samples, into: saved ?? [])
+  }()
+  {
+    didSet { UserDefaults.standard.set(try? JSONEncoder().encode(weekPeakLog), forKey: "weekPeaks") }
+  }
+  // Every weekly window back to the first Claude usage, newest first. nil until EJAJ has read a weekly reset once.
+  func limitWeekHistory() -> [LimitWeek]? {
+    guard let reset = plan?.weekly?.resetsAt ?? weekPeakLog.last?.reset else { return nil }
+    return limitWeeks(
+      hourly: counted(dataset?.hourly ?? [], from: countFrom), reset: reset, peaks: weekPeakLog, now: Date())
+  }
   // When the 5-hour and weekly limits run out at the current pace. Measured at the last read, not at the clock, so
   // the time doesn't creep later between reads while `used` stands still.
   func limitForecasts() -> (five: LimitForecast?, week: LimitForecast?) {
@@ -395,6 +417,9 @@ private let slovakTime: DateFormatter = {
         case .success(let limits):
           self.plan = limits; self.planState = .ok; self.planFetched = Date()
           self.planSamples = addPlanSample(self.planSamples, limits, at: Date()); self.checkNotices()
+          if let w = limits.weekly, let reset = w.resetsAt {
+            self.weekPeakLog = addWeekPeak(self.weekPeakLog, used: w.used, reset: reset)
+          }
         case .failure(let state):
           self.planState = state
           // A network or server error keeps the last numbers; a lost login or a non-subscription account clears them.
@@ -1562,6 +1587,7 @@ struct Dashboard: View {
   static let tabs: [(value: String, label: String, dot: Color?)] = [
     ("overview", "Overview", nil), ("calendar", "Calendar", nil), ("projects", "Projects", nil),
     ("sessions", "Sessions", nil), ("records", "Records", nil), ("patterns", "Patterns", nil),
+    ("limits", "Limits", nil),
   ]
   private static let readableDay: DateFormatter = {
     let f = DateFormatter(); f.dateFormat = "d MMM yyyy"; f.locale = Locale(identifier: "en_US")
@@ -1609,9 +1635,12 @@ struct Dashboard: View {
           UserDefaults.standard.set($0, forKey: "tab"); if firstVisitHelp($0) { helpTab = $0 }
         }.onAppear { if firstVisitHelp(tab) { helpTab = tab } }
         HStack(spacing: 12) {
-          PillPicker(
-            selection: $store.provider,
-            options: [("all", "All", nil), ("claude", "Claude", orange), ("gpt", "Codex", blue)])
+          // The weekly limit is Claude's, so the Limits tab has no platform to pick.
+          if tab != "limits" {
+            PillPicker(
+              selection: $store.provider,
+              options: [("all", "All", nil), ("claude", "Claude", orange), ("gpt", "Codex", blue)])
+          }
           Spacer()
           // The calendar moves by month, so the range doesn't apply there; its days and day chart get the metric.
           if tab == "calendar" {
@@ -1622,6 +1651,8 @@ struct Dashboard: View {
               selection: $recordSpan,
               options: [(RecordSpan.day, "Days", nil), (.week, "Weeks", nil), (.month, "Months", nil)])
               .help("What the records rank")
+          } else if tab == "limits" {
+            Text("Claude only, all time").font(.system(size: 12)).foregroundStyle(muted)
           } else {
           PillPicker(
             selection: $store.days,
@@ -1640,7 +1671,7 @@ struct Dashboard: View {
           Text(r.text).font(.system(size: 11)).foregroundStyle(r.failed ? orange : muted).lineLimit(2).textSelection(
             .enabled)
         }
-        if (store.days == 0 && tab != "calendar") || tab == "records", let from = store.countFrom {
+        if (store.days == 0 && tab != "calendar") || tab == "records" || tab == "limits", let from = store.countFrom {
           Text("All time starts on \(Dashboard.readable(from)), as Count from in the gear menu says.")
             .font(.system(size: 11)).foregroundStyle(muted)
         }
@@ -1656,6 +1687,7 @@ struct Dashboard: View {
           case "sessions": SessionsView(store: store)
           case "records": RecordsView(store: store, span: recordSpan)
           case "patterns": PatternsView(store: store)
+          case "limits": LimitsView(store: store)
           default: overview(rows: rows, both: both)
           }
         }.id(tab).transition(arrival(reduceMotion))
@@ -2259,6 +2291,120 @@ struct RecordsView: View {
       }
     } else {
       NoSessions(store: store)
+    }
+  }
+}
+// The Limits tab: one row per Claude weekly limit, reset to reset, with what Claude Code spent in it, how far the
+// limit got and what a whole limit cost at that rate. Ignores the range and the platform: the limit is Claude's.
+struct LimitsView: View {
+  @ObservedObject var store: UsageStore
+  var now = Date()
+  private static let day = formatter("d MMM"), stamp = formatter("EEE d MMM HH:mm")
+  private static func formatter(_ format: String) -> DateFormatter {
+    let f = DateFormatter(); f.dateFormat = format; f.locale = Locale(identifier: "en_US")
+    f.timeZone = dayFormatter.timeZone; return f
+  }
+  private static let red = Color(red: 0.93, green: 0.33, blue: 0.33)
+  private func span(_ w: LimitWeek) -> String {
+    LimitsView.day.string(from: roundedToMinute(w.start)) + " – " + LimitsView.day.string(from: roundedToMinute(w.end))
+  }
+  var body: some View {
+    if let weeks = store.limitWeekHistory() {
+      let sum = limitSummary(weeks), money = { (v: Double?) in v.map(store.money) ?? "–" }
+      VStack(alignment: .leading, spacing: 16) {
+        HStack(spacing: 16) {
+          Total(
+            title: "Average week", value: money(sum.averageCost), parts: [],
+            details: [("Finished weeks", exact(sum.weeks)), ("Dearest week", money(sum.dearest))])
+          Total(
+            title: "Average peak", value: sum.averagePeak.map { String(format: "%.0f %%", $0) } ?? "–", parts: [],
+            details: [("Weeks with readings", exact(sum.peaks)), ("Weeks at 100 %", exact(sum.full))])
+          Total(
+            title: "A whole limit", value: sum.medianLimit.map { "≈ " + store.money($0) } ?? "–",
+            subtitle: sum.medianLimit == nil ? nil : "median of the weeks with readings", parts: [],
+            details: [
+              ("Cheapest week's rate", money(sum.cheapestLimit)), ("Dearest week's rate", money(sum.dearestLimit)),
+            ])
+        }.fixedSize(horizontal: false, vertical: true)
+        table(weeks)
+      }
+    } else {
+      Panel {
+        EmptyNote(text: "EJAJ hasn't read your Claude weekly limit yet. It needs Claude Code signed in on this Mac.")
+      }
+    }
+  }
+  @ViewBuilder private func table(_ weeks: [LimitWeek]) -> some View {
+    let green = Color(red: 0.30, green: 0.74, blue: 0.45)
+    let maxCost = weeks.map(\.cost).max() ?? 0
+    Panel {
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 8) {
+          Image(systemName: "gauge.with.dots.needle.67percent").foregroundStyle(muted)
+          Text("Claude weekly limits").font(.system(size: 16, weight: .semibold))
+          Spacer()
+          Text("Reset to reset · Claude Code only · all time").font(.system(size: 12)).foregroundStyle(muted)
+        }.padding(.bottom, 6)
+        HStack(spacing: 16) {
+          Text("WEEK").frame(width: 230, alignment: .leading)
+          Text("LIMIT USED").frame(width: 170, alignment: .leading)
+          Text("API COST").frame(maxWidth: .infinity, alignment: .leading)
+          Text("PER WHOLE LIMIT").frame(width: 130, alignment: .trailing)
+        }.font(.system(size: 10, weight: .semibold)).tracking(0.6).foregroundStyle(muted).padding(.horizontal, 10)
+        ForEach(Array(weeks.enumerated()), id: \.element.end) { i, w in
+          let current = i == 0
+          HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+              HStack(spacing: 8) {
+                Text(span(w)).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                if current {
+                  Text("THIS WEEK").font(.system(size: 10, weight: .heavy)).tracking(0.6).foregroundStyle(canvas)
+                    .padding(.horizontal, 7).padding(.vertical, 2).background(green, in: Capsule())
+                }
+              }
+              Text(compact(w.tokens) + " tokens · " + compact(w.output) + " output")
+                .font(.system(size: 12).monospacedDigit()).foregroundStyle(muted).lineLimit(1)
+            }.frame(width: 230, alignment: .leading)
+              .help(
+                LimitsView.stamp.string(from: roundedToMinute(w.start)) + " – "
+                  + LimitsView.stamp.string(from: roundedToMinute(w.end)))
+            gauge(w).frame(width: 170, alignment: .leading)
+            HStack(spacing: 12) {
+              Text(store.money(w.cost) + (w.unpriced ? "*" : ""))
+                .font(.system(size: 17, weight: .semibold, design: .rounded).monospacedDigit())
+                .frame(width: 110, alignment: .leading)
+              ShareBar(ratio: maxCost > 0 ? w.cost / maxCost : 0)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Text(w.perLimit.map { "≈ " + store.money($0) + (w.unpriced ? "*" : "") } ?? "–")
+              .font(.system(size: 14, weight: .medium).monospacedDigit())
+              .foregroundStyle(w.perLimit == nil ? muted : ink)
+              .frame(width: 130, alignment: .trailing)
+              .help(
+                w.perLimit == nil
+                  ? "Needs the limit read at 5 % or more that week"
+                  : "What 100 % of the weekly limit cost at this week's rate")
+          }.padding(.horizontal, 10).padding(.vertical, 8)
+            .background(current ? green.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        }
+        if weeks.contains(where: \.unpriced) { UnpricedFootnote() }
+      }
+    }
+  }
+  // How far the limit got, as a bar out of 100 %. The current week shows where it stands now. Colours as in the Claude
+  // week banner: red at the limit, blue for a week used well, orange for a good part of it left unused.
+  @ViewBuilder private func gauge(_ w: LimitWeek) -> some View {
+    if let peak = w.peak {
+      let color = peak >= 100 ? LimitsView.red : peak >= 85 ? blue : orange
+      HStack(spacing: 8) {
+        Capsule().fill(color.opacity(0.25)).frame(width: 100, height: 6).overlay(alignment: .leading) {
+          Capsule().fill(color).frame(width: 100 * min(peak, 100) / 100, height: 6)
+        }
+        Text(String(format: "%.0f %%", peak)).font(.system(size: 13, weight: .semibold).monospacedDigit())
+          .foregroundStyle(color)
+      }
+    } else {
+      Text("not read").font(.system(size: 12)).foregroundStyle(muted)
+        .help("EJAJ wasn't reading the limit that week. It keeps each week's peak from now on.")
     }
   }
 }

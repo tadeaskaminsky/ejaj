@@ -1321,7 +1321,7 @@ let helpTopics: [String: HelpTopic] = [
   "overview": HelpTopic(
     title: "Overview",
     lines: [
-      "What you spent in the chosen range on the chosen platform. Platform (All, Claude, Codex) above applies to every tab, and Range to most of them.",
+      "What you spent in the chosen range on the chosen platform. Platform (All, Claude, Codex) above applies to every tab but Limits, and Range to most of them.",
       "The cards total the tokens, the API cost and what the prompt cache saved. Most tokens are cheap cache reads, so the cost says more about the bill than the token count.",
       "The chart has one bar per day, or per hour with Today. Tokens / Cost above it picks what it measures. Hover it for a day's figures.",
       "Models lists every model with its tokens, cache hit rate and share of the cost. Click a column to sort.",
@@ -1360,6 +1360,13 @@ let helpTopics: [String: HelpTopic] = [
       "When in the week the money goes: one square per hour of each weekday, darker where more was spent in the range.",
       "Weekday totals are on the right and hour totals below. Hover a square for its cost and the average for such a day.",
       "With Today chosen it shows today's hours instead, the current one ringed.",
+    ]),
+  "limits": HelpTopic(
+    title: "Limits",
+    lines: [
+      "One row per Claude weekly limit, from one reset to the next, newest first. It counts Claude Code only and all time, so it has no Platform or Range picker.",
+      "Limit used is the highest share of the week EJAJ read in it. EJAJ keeps each week's peak from the day it first read the limit, so older weeks say \"not read\".",
+      "API cost is what Claude Code spent that week at API prices, and Per whole limit what 100 % would have cost at that rate. Use on claude.ai or in the desktop app also fills the limit, so it errs low.",
     ]),
   "quick": HelpTopic(
     title: "Čo tu vidíš",

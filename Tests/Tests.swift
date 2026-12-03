@@ -9,6 +9,84 @@ import Foundation
     precondition(ExchangeRate.parse(Data("<Cube time='2026-09-15' currency='USD' rate='0'/>".utf8)) == nil)
     precondition(ExchangeRate.parse(Data("invalid".utf8)) == nil)
     precondition(currencyAmount(fx.convert(115.39, currency: "EUR"), "EUR") == "€100.00")
+    do {
+      // Weekly windows end Thu 3 Dec 2026 18:00 Bratislava (17:00 UTC). Rows at 17:00 Thu (last hour of this window)
+      // and 18:00 Thu 26 Nov (first hour of it), 17:00 on 26 Nov (the week before), a Codex row that never counts,
+      // and nothing in the week of 12–19 Nov (10 Nov is the week before it), which still gets an empty row.
+      let reset = isoDate("2026-12-03T17:00:00Z")!
+      func row(_ date: String, _ hour: Int, _ output: Int, provider: String = "claude") -> UsageRow {
+        UsageRow(date: date, provider: provider, model: "claude-opus-4-8", source: "t", output: output, hour: hour)
+      }
+      let hourly = [
+        row("2026-12-03", 17, 100), row("2026-11-26", 18, 50), row("2026-11-26", 17, 7), row("2026-11-10", 9, 3),
+        row("2026-12-01", 9, 999, provider: "gpt"),
+      ]
+      let peaks = addWeekPeak(addWeekPeak([], used: 40, reset: reset.addingTimeInterval(-0.4)), used: 62, reset: reset)
+      precondition(peaks == [WeekPeak(reset: reset.addingTimeInterval(-0.4), peak: 62)])
+      let weeks = limitWeeks(hourly: hourly, reset: reset, peaks: peaks, now: reset.addingTimeInterval(-3_600))
+      precondition(weeks.map(\.output) == [150, 7, 0, 3], "\(weeks.map(\.output))")
+      precondition(weeks[0].end == reset && weeks[1].end == reset.addingTimeInterval(-604_800))
+      precondition(weeks[0].peak == 62 && weeks[1].peak == nil && weeks[2].tokens == 0)
+      precondition(abs(weeks[0].perLimit! - weeks[0].cost * 100 / 62) < 1e-9)
+      // A reset already in the past moves on a week, so the newest row sits in the window that is running now.
+      let later = limitWeeks(
+        hourly: hourly, reset: reset.addingTimeInterval(-604_800), peaks: [], now: reset.addingTimeInterval(-60))
+      precondition(later.map(\.output) == [150, 7, 0, 3] && later[0].end == reset)
+      // Peaks from the 7 days of readings, one per window.
+      let samples = [
+        PlanSample(at: reset.addingTimeInterval(-700_000), week: 90, weekReset: reset.addingTimeInterval(-604_800)),
+        PlanSample(at: reset.addingTimeInterval(-7_200), week: 30, weekReset: reset),
+        PlanSample(at: reset.addingTimeInterval(-3_600), week: 35, weekReset: reset.addingTimeInterval(1)),
+      ]
+      precondition(weekPeaks(from: samples).map(\.peak) == [90, 35])
+      precondition(LimitWeek(start: reset, end: reset, cost: 10, peak: 4).perLimit == nil)
+      // A reset a fraction of a second late still starts the week on the hour.
+      let late = limitWeeks(
+        hourly: hourly, reset: reset.addingTimeInterval(0.4), peaks: [], now: reset.addingTimeInterval(-60))
+      precondition(late.map(\.output) == [150, 7, 0, 3] && late[0].end == reset)
+      // The reset moved from Tuesday 24 Nov to Thursday 3 Dec: the weeks before it keep their Tuesday boundaries and
+      // their stored peaks, and the week between is 9 days long. Two peaks within the half hour count as the higher one.
+      let tuesday = reset.addingTimeInterval(-9 * 86_400)
+      let moved = [
+        WeekPeak(reset: tuesday, peak: 80), WeekPeak(reset: tuesday.addingTimeInterval(-604_800), peak: 45),
+        WeekPeak(reset: tuesday.addingTimeInterval(-604_800 + 900), peak: 55), WeekPeak(reset: reset, peak: 30),
+      ]
+      let shifted = limitWeeks(hourly: hourly, reset: reset, peaks: moved, now: reset.addingTimeInterval(-60))
+      precondition(shifted[0].start == tuesday && shifted[1].end == tuesday)
+      precondition(shifted[2].end == tuesday.addingTimeInterval(-604_800))
+      precondition(shifted.prefix(3).map(\.peak) == [30, 80, 55], "\(shifted.map(\.peak))")
+      precondition(shifted[0].output == 157 && shifted[1].output == 0, "\(shifted.map(\.output))")
+      // An early reset on Thu 26 Nov cut short the week that would have ended Tue 1 Dec: the running week is a plain
+      // 7 days, not snapped back to Tue 24 Nov.
+      let early = [
+        WeekPeak(reset: tuesday.addingTimeInterval(-604_800), peak: 10), WeekPeak(reset: tuesday, peak: 70),
+        WeekPeak(reset: tuesday.addingTimeInterval(604_800), peak: 40), WeekPeak(reset: reset, peak: 20),
+      ]
+      let cut = limitWeeks(hourly: hourly, reset: reset, peaks: early, now: reset.addingTimeInterval(-60))
+      precondition(cut[0].start == reset.addingTimeInterval(-604_800) && cut[0].peak == 20, "\(cut.map(\.start))")
+      // A lower reading later in the week leaves the peak alone, and the list stays in reset order.
+      let kept = addWeekPeak(addWeekPeak(peaks, used: 20, reset: reset), used: 50, reset: tuesday)
+      precondition(kept.map(\.peak) == [50, 62] && kept.last?.reset == reset.addingTimeInterval(-0.4))
+      precondition(weekPeaks(from: [PlanSample(at: reset, week: nil, weekReset: reset)]).isEmpty)
+      precondition(LimitWeek(start: reset, end: reset, cost: 10, peak: 5).perLimit == 200)
+      precondition(LimitWeek(start: reset, end: reset, cost: 0, peak: 50).perLimit == nil)
+      // A model without a price marks its week.
+      var odd = row("2026-12-02", 9, 10); odd.model = "mystery-model"
+      precondition(limitWeeks(hourly: [odd], reset: reset, peaks: [], now: reset.addingTimeInterval(-60))[0].unpriced)
+      // The cards leave out the running week and empty weeks; an even count takes the middle two for the median.
+      func w(_ cost: Double, _ peak: Double?, tokens: Int = 1) -> LimitWeek {
+        LimitWeek(start: reset, end: reset, tokens: tokens, cost: cost, peak: peak)
+      }
+      let sum = limitSummary([w(999, 90), w(10, 50), w(30, 100), w(0, nil, tokens: 0), w(20, 40), w(40, 20)])
+      precondition(sum.weeks == 4 && sum.averageCost == 25 && sum.dearest == 40, "\(sum)")
+      precondition(sum.peaks == 4 && sum.full == 1 && sum.averagePeak == 52.5)
+      precondition(sum.medianLimit == 40 && sum.cheapestLimit == 20 && sum.dearestLimit == 200, "\(sum)")
+      precondition(limitSummary([w(5, 50)]) == LimitSummary())
+      // No usage at all still gives the week that is running.
+      let none = limitWeeks(hourly: [], reset: reset, peaks: [], now: reset.addingTimeInterval(-60))
+      precondition(none.count == 1 && none[0].start == reset.addingTimeInterval(-604_800))
+      print("PASS: weekly limit windows, their peaks and the cost of a whole limit")
+    }
     print("PASS: exact token formatting, ECB rate parsing, conversion direction, invalid rates")
     for (id, name) in [
       ("claude-opus-5-5", "Opus 5.5"), ("claude-fable-5-1", "Fable 5.1"), ("claude-fable-5-2", "Fable 5.2"), ("claude-opus-5", "Opus 5"),
