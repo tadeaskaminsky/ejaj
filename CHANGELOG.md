@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.26.0 (2026-12-09)
+
+- When EJAJ can't read your Claude limits, an orange chip appears in the dashboard's top bar, next to the tab picker. With no usable Claude Code login it says "Sign in to Claude", and its Sign in button opens Terminal on `claude auth login`. EJAJ reads the limits again when you switch back to it. Any other failed read says "Limits unavailable" and shows the error, with a Try again button. A failed read that still has the last numbers behind it stays quiet.
+- Web searches now count in costs, charts, records and the Models table even for a model whose token prices are unknown. The Models table shows such a cost with a `*`.
+- A refresh that couldn't read some log files no longer replaces the saved history or rewrites its file.
+- Checked: build and all tests, including the chip's rules and the login script. Not checked: the chip on screen and the Terminal sign-in, since clicks in the running app can't be exercised from a session.
+
 ## 1.25.0 (2026-12-03)
 
 - The Limits tab shows only what EJAJ actually read again. The `~` estimates for older weeks from 1.24.0 are gone: weeks from before EJAJ kept the readings say "not read", and the A whole limit card is back to the median of the finished weeks read at 5 % or more.

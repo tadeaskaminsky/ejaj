@@ -73,6 +73,9 @@ import Foundation
       // A model without a price marks its week.
       var odd = row("2026-12-02", 9, 10); odd.model = "mystery-model"
       precondition(limitWeeks(hourly: [odd], reset: reset, peaks: [], now: reset.addingTimeInterval(-60))[0].unpriced)
+      odd.searches = 1000
+      let searchedWeek = limitWeeks(hourly: [odd], reset: reset, peaks: [], now: reset.addingTimeInterval(-60))[0]
+      precondition(searchedWeek.cost == 10 && searchedWeek.unpriced)
       // The cards leave out the running week and empty weeks; an even count takes the middle two for the median.
       func w(_ cost: Double, _ peak: Double?, tokens: Int = 1) -> LimitWeek {
         LimitWeek(start: reset, end: reset, tokens: tokens, cost: cost, peak: peak)
@@ -178,6 +181,19 @@ import Foundation
           .utf8))
     precondition(legacy.hourly == nil)
     print("PASS: hourly rows, legacy snapshots without them")
+    let savedRow = UsageRow(date: "2026-09-05", provider: "gpt", model: "gpt-6-sol", source: "saved")
+    let completeSnapshot = Dataset(updatedAt: "old", rows: [savedRow])
+    let partialSnapshot = Dataset(
+      updatedAt: "partial", rows: [UsageRow(date: "2026-09-06", provider: "gpt", model: "gpt-6-sol", source: "new")],
+      unreadable: 1)
+    let fullSnapshot = Dataset(updatedAt: "full", rows: partialSnapshot.rows)
+    let partialDecision = refreshDecision(current: completeSnapshot, incoming: partialSnapshot)
+    precondition(partialDecision == RefreshDecision(adopt: false, persist: false))
+    precondition(
+      refreshDecision(current: nil, incoming: partialSnapshot) == RefreshDecision(adopt: true, persist: false))
+    precondition(
+      refreshDecision(current: completeSnapshot, incoming: fullSnapshot) == RefreshDecision(adopt: true, persist: true))
+    print("PASS: incomplete refreshes preserve complete history and never save partial snapshots")
     precondition(cl.write == 10 && cl.write1h == 30 && cl.requests == 1)
     let p = UsageRow(
       date: "", provider: "claude", model: "claude-opus-5", source: "test", input: 1_000_000, cached: 1_000_000,
@@ -199,7 +215,13 @@ import Foundation
       priced("2026-11-01") == 2 && priced("2026-12-01", "gpt-7") == 10 && priced("2026-12-01", "gpt-8") == nil)
     Pricing.load(root.appendingPathComponent("missing.json"))
     precondition(Pricing.fileError == nil && priced("2026-12-01") == 5 && priced("2026-12-01", "gpt-7") == nil)
-    print("PASS: pricing.json overrides, dated prices, bundled fallback")
+    let unreadablePricing = root.appendingPathComponent("unreadable-pricing")
+    try FileManager.default.createDirectory(at: unreadablePricing, withIntermediateDirectories: false)
+    Pricing.load(unreadablePricing)
+    precondition(Pricing.fileError != nil && priced("2026-12-01") == 5)
+    try FileManager.default.removeItem(at: unreadablePricing)
+    Pricing.load(root.appendingPathComponent("missing.json"))
+    print("PASS: pricing.json overrides, dated prices, missing-file fallback, unreadable-file error")
     let out = String(data: try JSONEncoder().encode(data), encoding: .utf8)!;
     precondition(!out.contains("requestId") && !out.contains(root.path))
     func rowsJSON(_ d: Dataset) throws -> Data {
@@ -315,13 +337,24 @@ import Foundation
     let longRow = row("gpt-6.1-sol", "long", provider: "gpt")
     precondition(near(longRow.costParts?.input, 4) && near(longRow.costParts?.output, 15))
     precondition(near(longRow.costParts?.read, 0.2) && near(row("gpt-5.5", "fast", provider: "gpt").costParts?.output, 75))
+    let astra = row("gpt-6.2-astra", nil, provider: "gpt")
+    let sol = row("gpt-6.2-sol", nil, provider: "gpt")
+    precondition(near(astra.cost, 78.4) && near(row("gpt-6.2-astra", "fast", provider: "gpt").cost, 156.8))
+    precondition(near(sol.cost, 19.6) && near(row("gpt-6.2-sol", "fast", provider: "gpt").cost, 39.2))
+    precondition(near(row("gpt-6.2-astra", "long", provider: "gpt").cost, 136.8))
     // Web searches: $10 per 1,000, on top of the tokens.
     let searched = row("claude-opus-5-5", nil, searches: 1000)
     precondition(near(searched.cost, 47.2) && near(searched.costParts?.search, 10) && searched.tokens == 5_000_000)
-    let split = breakdown([searched, row("claude-unpriced", "fast")])
-    precondition(split.input == 2_000_000 && split.write == 4_000_000 && split.read == 2_000_000)
-    precondition(split.output == 2_000_000 && split.searches == 1000 && near(split.cost.total, 47.2))
-    precondition(near(split.cost.write, 13) && split.tokens == 10_000_000)
+    let unknownSearch = row("mystery-model", nil, provider: "gpt", searches: 1000)
+    precondition(unknownSearch.cost == nil && near(unknownSearch.knownCost, 10))
+    precondition(topPeriods([unknownSearch]).first?.cost == 10 && topPeriods([unknownSearch]).first?.unpriced == true)
+    var hourlyUnknownSearch = unknownSearch; hourlyUnknownSearch.hour = 9
+    let searchGrid = weekHourGrid([hourlyUnknownSearch])
+    precondition(searchGrid.cells.flatMap { $0 }.reduce(0) { $0 + $1.cost } == 10)
+    let split = breakdown([searched, row("claude-unpriced", "fast"), unknownSearch])
+    precondition(split.input == 3_000_000 && split.write == 6_000_000 && split.read == 3_000_000)
+    precondition(split.output == 3_000_000 && split.searches == 2000 && near(split.cost.total, 57.2))
+    precondition(near(split.cost.write, 13) && near(split.cost.search, 20) && split.tokens == 15_000_000)
     precondition(
       usdNote(307.58, rate: ExchangeRate(usdPerEUR: 1.1267, date: "2026-11-04")) == "$307.58 · ECB 1.1267 (2026-11-04)")
     print("PASS: fast, US-only, long-context and web search prices, cost breakdown, USD note")
@@ -746,6 +779,15 @@ import Foundation
     {
       precondition(parsePlanUsage(Data(odd.utf8)) == .unexpected, odd)
     }
+    // The top bar warns when there is no login, or a failed read with no numbers behind it. A hiccup stays quiet.
+    precondition(planNotice(.signedOut, hasLimits: false)?.signIn == true)
+    precondition(planNotice(.signedOut, hasLimits: true)?.signIn == true)
+    precondition(planNotice(.failed("Usage returned HTTP 500"), hasLimits: false)?.detail == "Usage returned HTTP 500")
+    precondition(planNotice(.failed("Usage returned HTTP 500"), hasLimits: false)?.signIn == false)
+    precondition(planNotice(.failed("Usage returned HTTP 500"), hasLimits: true) == nil)
+    for quiet in [PlanState.loading, .ok, .notSubscription] { precondition(planNotice(quiet, hasLimits: false) == nil) }
+    precondition(claudeLoginScript().hasPrefix("#!/bin/zsh -l\n") && claudeLoginScript().contains("claude auth login"))
+    print("PASS: sign-in notice")
     // One window is enough: a plan with only the 5-hour or only the weekly window still shows it.
     let onlyFive = parsePlanLimits(Data(#"{"five_hour": {"utilization": 10}, "seven_day": null}"#.utf8))!
     precondition(onlyFive.fiveHour?.used == 10 && onlyFive.weekly == nil)

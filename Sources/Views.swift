@@ -185,7 +185,7 @@ private let slovakTime: DateFormatter = {
   // Checks the rules after new data: today's record and the Claude week.
   func checkNotices() {
     var byDay: [String: Double] = [:]
-    for r in countedRows { byDay[r.date, default: 0] += r.cost ?? 0 }
+    for r in countedRows { byDay[r.date, default: 0] += r.knownCost }
     notify(
       recordNotice(
         costByDay: byDay, today: dayFormatter.string(from: Date()), log: Notifier.shared.sent, money: money))
@@ -428,6 +428,15 @@ private let slovakTime: DateFormatter = {
       }
     }
   }
+  // Opens Terminal on Claude Code's sign-in. EJAJ reads the limits again when you come back to it.
+  func signInToClaude() {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("ejaj-claude-login.command")
+    do {
+      try claudeLoginScript().write(to: url, atomically: true, encoding: .utf8)
+      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+      NSWorkspace.shared.open(url)
+    } catch { self.error = "Could not start the Claude sign-in: \(error.localizedDescription)" }
+  }
   @Published var dataset: Dataset?
   @Published var busy = false
   // Only a refresh the user asked for turns the Refresh icon. Turning it on every 30-second read redrew the whole
@@ -489,15 +498,17 @@ private let slovakTime: DateFormatter = {
         }
         if value.unreadable > 0 { self.error = "Some local files could not be read (\(value.unreadable))." }
         if let e = Pricing.fileError { self.error = e }
-        if !value.rows.isEmpty || self.dataset == nil {
+        let decision = refreshDecision(current: self.dataset, incoming: value)
+        if (!value.rows.isEmpty || self.dataset == nil) && decision.adopt {
           // Unchanged logs give the saved history back with only a new read time, not worth rewriting the file
           // unless a session folder was added or removed, which changes the folder counts.
           let changed = rescanned || value.folderLogs != self.dataset?.folderLogs
+            || self.dataset?.unreadable != value.unreadable
           self.dataset = value;
-          if changed, let json = try? JSONEncoder().encode(value) {
+          if changed && decision.persist, let json = try? JSONEncoder().encode(value) {
             try? json.write(to: self.cacheURL, options: .atomic)
           }
-        } else {
+        } else if value.rows.isEmpty && self.dataset != nil && value.unreadable == 0 {
           self.error = "No local usage logs found. Showing the last saved history."
         }
         self.lastRefresh = Date(); self.onChange?(); self.checkNotices()
@@ -567,7 +578,7 @@ private let slovakTime: DateFormatter = {
     countedRows.filter { provider == "all" || $0.provider == provider }
   }
   func total(_ rows: [UsageRow]) -> Int { rows.reduce(0) { $0 + $1.tokens } }
-  func cost(_ rows: [UsageRow]) -> Double { rows.reduce(0) { $0 + ($1.cost ?? 0) } }
+  func cost(_ rows: [UsageRow]) -> Double { rows.reduce(0) { $0 + $1.knownCost } }
   // Runs ~/projects/token-archive/archive.py, which counts, commits (GPG-signed) and pushes.
   // Apps start with a bare PATH, so Homebrew comes first: its python3 reads .zst and git needs its gpg.
   func archive() {
@@ -685,6 +696,35 @@ struct UpdateChip: View {
             Button("Install and restart") { open = false; store.installUpdate() }.keyboardShortcut(.defaultAction)
           }
         }.padding(16).frame(width: 380)
+      }
+  }
+}
+// Next to the tab picker while the Claude limits can't be read: says why and offers the sign-in or a retry.
+struct PlanChip: View {
+  @ObservedObject var store: UsageStore
+  var notice: PlanNotice
+  @ViewState private var open = false
+  var body: some View {
+    Button {
+      open = true
+    } label: {
+      Label(notice.title, systemImage: "exclamationmark.triangle.fill").foregroundStyle(orange)
+    }.buttonStyle(ChipStyle()).help(notice.detail)
+      .popover(isPresented: $open, arrowEdge: .bottom) {
+        VStack(alignment: .leading, spacing: 12) {
+          Text("Claude limits are not showing").font(.system(size: 15, weight: .semibold))
+          Text(notice.detail).font(.system(size: 12)).foregroundStyle(muted)
+            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+          HStack {
+            Button("Try again") { open = false; store.refreshPlan(force: true) }
+            Spacer()
+            if notice.signIn {
+              Button("Sign in") { open = false; store.signInToClaude() }.keyboardShortcut(.defaultAction)
+            }
+          }
+        }.padding(16).frame(width: 340)
+      }.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+        store.refreshPlan(force: true)
       }
   }
 }
@@ -870,7 +910,7 @@ func chartData(_ rows: [UsageRow]) -> [Daily] {
   else { return [] }
   var map: [String: (Int, Double)] = [:];
   for r in rows {
-    let key = r.date + r.provider; let v = map[key] ?? (0, 0); map[key] = (v.0 + r.tokens, v.1 + (r.cost ?? 0))
+    let key = r.date + r.provider; let v = map[key] ?? (0, 0); map[key] = (v.0 + r.tokens, v.1 + r.knownCost)
   }
   var result: [Daily] = []; var cal = Calendar(identifier: .gregorian);
   cal.timeZone = TimeZone(identifier: "Europe/Bratislava")!
@@ -1010,7 +1050,7 @@ struct Hourly: View {
     var map: [String: (Int, Double)] = [:]
     for r in rows {
       let key = "\(r.hour ?? 0)|\(r.provider)"; let v = map[key] ?? (0, 0)
-      map[key] = (v.0 + r.tokens, v.1 + (r.cost ?? 0))
+      map[key] = (v.0 + r.tokens, v.1 + r.knownCost)
     }
     return map.map { k, v in
       let parts = k.split(separator: "|")
@@ -1115,7 +1155,8 @@ struct CalendarPanel: View {
     var byDay: [String: DayTotal] = [:]
     for r in rows {
       var t = byDay[r.date] ?? DayTotal(); t.tokens += r.tokens; t.tokensByProvider[r.provider, default: 0] += r.tokens
-      if let c = r.cost { t.cost += c; t.costByProvider[r.provider, default: 0] += c } else { t.unpriced = true }
+      t.cost += r.knownCost; t.costByProvider[r.provider, default: 0] += r.knownCost
+      if r.cost == nil { t.unpriced = true }
       byDay[r.date] = t
     }
     return byDay
@@ -1532,7 +1573,7 @@ func dayVerdict(_ rows: [UsageRow], money: (Double) -> String) -> (text: String,
   var cal = Calendar(identifier: .gregorian); cal.timeZone = dayFormatter.timeZone
   let today = dayFormatter.string(from: Date()), weekday = cal.component(.weekday, from: Date())
   func since(_ days: Int) -> String { dayFormatter.string(from: cal.date(byAdding: .day, value: -days, to: Date())!) }
-  var byDay: [String: Double] = [:]; for r in rows { byDay[r.date, default: 0] += r.cost ?? 0 }
+  var byDay: [String: Double] = [:]; for r in rows { byDay[r.date, default: 0] += r.knownCost }
   let now = byDay[today] ?? 0
   let past = byDay.filter { $0.key < today && $0.value > 0 }
   let sameDay = past.filter {
@@ -1609,6 +1650,9 @@ struct Dashboard: View {
                 .foregroundStyle(muted)
             } else if let release = store.updateOffer {
               UpdateChip(store: store, release: release)
+            }
+            if let notice = planNotice(store.planState, hasLimits: store.plan != nil) {
+              PlanChip(store: store, notice: notice)
             }
             Button {
               withAnimation(motion(reduceMotion)) { helpTab = helpTab == tab ? nil : tab }
@@ -1827,7 +1871,7 @@ struct Dashboard: View {
 // One line per model over the selected range. Costs are summed per day so dated prices apply correctly.
 struct ModelTotal: Identifiable {
   let provider: String; let model: String
-  var tokens = 0; var prompt = 0; var cached = 0; var requests = 0; var cost: Double? = nil
+  var tokens = 0; var prompt = 0; var cached = 0; var requests = 0; var knownCost = 0.0; var unpriced = false
   var id: String { provider + "|" + model }
   // Share of prompt tokens that were served from the cache.
   var cacheHit: Double? { prompt > 0 ? Double(cached) / Double(prompt) : nil }
@@ -1844,22 +1888,30 @@ struct ModelPanel: View {
       var x = m[r.provider + "|" + r.model] ?? ModelTotal(provider: r.provider, model: r.model)
       x.tokens += r.tokens; x.prompt += r.input + r.cached + r.write + r.write1h; x.cached += r.cached;
       x.requests += r.requests
-      if let c = r.cost { x.cost = (x.cost ?? 0) + c }
+      x.knownCost += r.knownCost
+      if r.cost == nil && r.tokens > 0 { x.unpriced = true }
       m[x.id] = x
     }
     return m.values.filter { $0.tokens > 0 }.sorted(by: order)
   }
-  // Ties fall back to tokens; models without a value stay at the bottom in either direction.
+  // Ties fall back to tokens; models with no known cost and unpriced tokens stay at the bottom either way.
   func order(_ a: ModelTotal, _ b: ModelTotal) -> Bool {
     func optional(_ x: Double?, _ y: Double?) -> Bool {
       guard let x, let y else { return x == nil && y == nil ? a.tokens > b.tokens : x != nil }
       return x == y ? a.tokens > b.tokens : (ascending ? x < y : x > y)
     }
+    func costOrder(_ x: ModelTotal, _ y: ModelTotal) -> Bool {
+      let xKnown = !x.unpriced || x.knownCost > 0, yKnown = !y.unpriced || y.knownCost > 0
+      if xKnown != yKnown { return xKnown }
+      return x.knownCost == y.knownCost
+        ? x.tokens > y.tokens
+        : (ascending ? x.knownCost < y.knownCost : x.knownCost > y.knownCost)
+    }
     switch sort {
     case "model":
       let c = modelName(a.model).localizedStandardCompare(modelName(b.model))
       return c == .orderedSame ? a.tokens > b.tokens : (c == (ascending ? .orderedAscending : .orderedDescending))
-    case "cost": return optional(a.cost, b.cost)
+    case "cost": return costOrder(a, b)
     case "cache": return optional(a.cacheHit, b.cacheHit)
     case "requests": return ascending ? a.requests < b.requests : a.requests > b.requests
     default: return ascending ? a.tokens < b.tokens : a.tokens > b.tokens
@@ -1880,7 +1932,7 @@ struct ModelPanel: View {
   }
   var body: some View {
     let list = models
-    let totalCost = list.reduce(0) { $0 + ($1.cost ?? 0) }, maxCost = list.compactMap(\.cost).max() ?? 0
+    let totalCost = list.reduce(0) { $0 + $1.knownCost }, maxCost = list.map(\.knownCost).max() ?? 0
     Panel {
       VStack(alignment: .leading, spacing: 4) {
         Text("Models").font(.system(size: 16, weight: .semibold)).padding(.bottom, 6)
@@ -1907,13 +1959,16 @@ struct ModelPanel: View {
               GeometryReader { g in
                 Capsule().fill(ink.opacity(0.07)).overlay(alignment: .leading) {
                   Capsule().fill(providerColor(r.provider))
-                    .frame(width: maxCost > 0 && (r.cost ?? 0) > 0 ? max(3, g.size.width * (r.cost ?? 0) / maxCost) : 0)
+                    .frame(width: maxCost > 0 && r.knownCost > 0 ? max(3, g.size.width * r.knownCost / maxCost) : 0)
                 }
               }.frame(width: 100, height: 5)
-              Text(totalCost > 0 && r.cost != nil ? share(Int(((r.cost ?? 0) * 100).rounded()), of: Int((totalCost * 100).rounded())) : "–")
+              Text(
+                totalCost > 0 && r.knownCost > 0
+                  ? share(Int((r.knownCost * 100).rounded()), of: Int((totalCost * 100).rounded())) : "–")
                 .font(.system(size: 12).monospacedDigit()).foregroundStyle(muted)
             }.frame(width: 150, alignment: .leading)
-            Text(r.cost.map(store.money) ?? "–").foregroundStyle(r.cost == nil ? muted : ink)
+            Text(r.unpriced && r.knownCost == 0 ? "–" : store.money(r.knownCost) + (r.unpriced ? "*" : ""))
+              .foregroundStyle(r.unpriced ? muted : ink)
               .frame(width: 90, alignment: .trailing)
           }.font(.system(size: 14).monospacedDigit()).padding(.horizontal, 8).frame(height: 38)
             .background(
@@ -2586,7 +2641,7 @@ struct SessionsView: View {
         }
         ForEach(live) { s in
           let started = dayFormatter.string(from: s.session.start) == todayKey
-          let total = s.session.rows.reduce(0) { $0 + ($1.cost ?? 0) }
+          let total = s.session.rows.reduce(0) { $0 + $1.knownCost }
           ClickRow(action: { session = s.id }) {
             HStack(spacing: 14) {
               Dot(color: providerColor(s.session.provider))

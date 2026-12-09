@@ -22,9 +22,12 @@ struct UsageRow: Codable, Identifiable {
       input: Double(input) * p[0] * m.input / 1_000_000,
       write: (Double(write) * p[2] + Double(write1h) * p[4]) * m.input / 1_000_000,
       read: Double(cached) * p[1] * m.input / 1_000_000, output: Double(output) * p[3] * m.output / 1_000_000,
-      search: Double(searches ?? 0) * Pricing.webSearch)
+      search: searchCost)
   }
   var cost: Double? { costParts?.total }
+  // Searches have a known price even when this model's token rates are unknown.
+  var searchCost: Double { Double(searches ?? 0) * Pricing.webSearch }
+  var knownCost: Double { cost ?? searchCost }
 }
 struct CostParts: Equatable {
   var input = 0.0; var write = 0.0; var read = 0.0; var output = 0.0; var search = 0.0
@@ -44,7 +47,7 @@ func breakdown(_ rows: [UsageRow]) -> Breakdown {
   rows.reduce(into: Breakdown()) { b, r in
     b.input += r.input; b.write += r.write + r.write1h; b.read += r.cached; b.output += r.output
     b.searches += r.searches ?? 0
-    if let c = r.costParts { b.cost = b.cost + c }
+    b.cost = b.cost + (r.costParts ?? CostParts(search: r.searchCost))
   }
 }
 struct Dataset: Codable {
@@ -57,6 +60,11 @@ struct Dataset: Codable {
   // How many log files each session folder from the gear menu gave, keyed by the path as added. A folder that
   // doesn't exist has no entry.
   var folderLogs: [String: Int]? = nil
+}
+struct RefreshDecision: Equatable { var adopt: Bool; var persist: Bool }
+func refreshDecision(current: Dataset?, incoming: Dataset) -> RefreshDecision {
+  let complete = incoming.unreadable == 0
+  return RefreshDecision(adopt: current == nil || complete, persist: complete)
 }
 // One agent session: a Claude Code conversation with its subagents, or a Codex thread with the threads it spawned.
 // Its rows are per day, model and tier, like Dataset.rows. Only the session's title and the project's name and folder
@@ -139,7 +147,7 @@ func totalsBySession(_ sessions: [SessionUsage], from: String?, through: String,
     let rows = s.rows.filter { r in r.date >= (from ?? "") && r.date <= through }
     guard !rows.isEmpty else { return nil }
     return SessionTotal(
-      session: s, rows: rows, cost: rows.reduce(0) { $0 + ($1.cost ?? 0) }, tokens: rows.reduce(0) { $0 + $1.tokens },
+      session: s, rows: rows, cost: rows.reduce(0) { $0 + $1.knownCost }, tokens: rows.reduce(0) { $0 + $1.tokens },
       requests: rows.reduce(0) { $0 + $1.requests }, unpriced: rows.contains { $0.cost == nil })
   }
 }
@@ -177,7 +185,8 @@ func topPeriods(_ rows: [UsageRow], _ span: RecordSpan = .day, limit: Int = 10) 
   for r in rows {
     let p = spans[r.date] ?? period(of: r.date, span); spans[r.date] = p
     var d = byPeriod[p.from] ?? PeriodRecord(from: p.from, through: p.through); d.tokens += r.tokens
-    if let c = r.cost { d.cost += c } else { d.unpriced = true }
+    d.cost += r.knownCost
+    if r.cost == nil { d.unpriced = true }
     byPeriod[p.from] = d
   }
   let sorted = byPeriod.values.filter { $0.cost > 0 }.sorted {
@@ -236,7 +245,7 @@ func weekHourGrid(_ hourly: [UsageRow]) -> (cells: [[WeekHour]], days: [Int]) {
   for r in hourly {
     guard let h = r.hour, (0..<24).contains(h), let d = dayFormatter.date(from: r.date) else { continue }
     let w = (cal.component(.weekday, from: d) + 5) % 7
-    cells[w][h].cost += r.cost ?? 0; cells[w][h].tokens += r.tokens; cells[w][h].requests += r.requests
+    cells[w][h].cost += r.knownCost; cells[w][h].tokens += r.tokens; cells[w][h].requests += r.requests
     seen[w].insert(r.date)
   }
   return (cells, seen.map(\.count))
@@ -276,7 +285,7 @@ struct LongContext: Equatable { var above: Int; var input: Double; var output: D
 struct Modifiers: Equatable { var fast: Double = 1; var long: LongContext? = nil }
 enum Pricing {
   // Standard API prices, checked against Anthropic's and OpenAI's pricing pages on 2026-11-05
-  // (Fable 5.2 on 2026-11-10). gpt-5.3-codex-spark
+  // (Fable 5.2 on 2026-11-10; GPT-6.2 on 2026-12-07). gpt-5.3-codex-spark
   // and gpt-5-codex are not on OpenAI's page; their rates come from third-party price lists. For OpenAI models the
   // fifth rate is unused: Codex logs report one kind of cache write.
   static let bundled: [String: [Double]] = [
@@ -287,6 +296,7 @@ enum Pricing {
     "claude-fable-5-2": [8, 0.2, 10, 40, 16],
     "claude-opus-5-5": [4, 0.2, 5, 20, 8], "claude-sonnet-5-5": [2, 0.1, 2.5, 10, 4],
     "claude-haiku-5-5": [0.1, 0.01, 0.125, 0.5, 0.2], "gpt-6-sol": [2, 0.2, 2.5, 10, 4],
+    "gpt-6.2-astra": [8, 0.4, 10, 40, 20], "gpt-6.2-sol": [2, 0.1, 2.5, 10, 5],
     "gpt-6.1-sol": [2, 0.1, 2.5, 10, 4], "gpt-6.1-terra": [1, 0.05, 1.25, 5, 2],
     "gpt-6-luna": [0.1, 0.01, 0.125, 0.5, 0.2],
     "gpt-5.5": [5, 0.5, 6.25, 30, 10], "gpt-5.3-codex-spark": [1.75, 0.175, 2.1875, 14, 3.5],
@@ -304,8 +314,8 @@ enum Pricing {
       "gpt-5.5": Modifiers(fast: 2.5, long: openAILong),
     ]
     for id in [
-      "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra",
-      "gpt-5.6-luna",
+      "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
+      "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
     ] { m[id] = Modifiers(fast: 2, long: openAILong) }
     return m
   }()
@@ -338,7 +348,14 @@ enum Pricing {
     table = bundledTable; modifiers = bundledModifiers; usOnly = bundledUSOnly; webSearch = bundledWebSearch
     fileError = nil
     defer { if modifiers != before { revision += 1 } }
-    guard let data = try? Data(contentsOf: url) else { return }
+    let data: Data
+    do { data = try Data(contentsOf: url) }
+    catch {
+      if FileManager.default.fileExists(atPath: url.path) {
+        fileError = "pricing.json could not be read: \(error.localizedDescription)"
+      }
+      return
+    }
     guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
       fileError = "pricing.json is not a JSON object of model → prices."; return
     }
@@ -1417,7 +1434,7 @@ func wrapped(year: Int, rows: [UsageRow], hourly: [UsageRow], sessions: [Session
   var w = Wrapped(year: year)
   var byDay: [String: Double] = [:], byModel: [String: WrappedAmount] = [:], byProvider: [String: Double] = [:]
   for r in rows {
-    let c = r.cost ?? 0
+    let c = r.knownCost
     w.cost += c; w.tokens += r.tokens; w.requests += r.requests
     if r.cost == nil { w.unpricedTokens += r.tokens }
     byDay[r.date, default: 0] += c

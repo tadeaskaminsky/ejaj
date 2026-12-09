@@ -138,6 +138,29 @@ enum PlanState: Error, Equatable {
   case failed(String)
 }
 
+// What the dashboard's top bar says when the limits can't be read. nil when nothing is wrong. A failed read that
+// still has the last numbers behind it is a hiccup, so it stays quiet.
+struct PlanNotice: Equatable {
+  var title: String
+  var detail: String
+  var signIn: Bool  // offers the Claude Code sign-in, not only a retry
+}
+func planNotice(_ state: PlanState, hasLimits: Bool) -> PlanNotice? {
+  switch state {
+  case .loading, .ok, .notSubscription: return nil
+  case .signedOut:
+    return PlanNotice(
+      title: "Sign in to Claude",
+      detail: "EJAJ reads your Claude limits with Claude Code's login, and there is none it can use.", signIn: true)
+  case .failed(let message):
+    return hasLimits ? nil : PlanNotice(title: "Limits unavailable", detail: message, signIn: false)
+  }
+}
+// A Terminal script that runs Claude Code's sign-in. A login shell, so `claude` is on the PATH as in any Terminal.
+func claudeLoginScript() -> String {
+  "#!/bin/zsh -l\nclaude auth login\necho\necho \"Done. Go back to EJAJ, it reads your limits again.\"\n"
+}
+
 // The account name in `security find-generic-password` output: the line `    "acct"<blob>="name"`.
 // nil when there is none or it is printed as hex (`"acct"<blob>=0x...`), which `security -i` can't be given safely.
 func keychainAccount(fromAttributes text: String) -> String? {
@@ -527,7 +550,8 @@ func limitWeeks(hourly: [UsageRow], reset: Date, peaks: [WeekPeak], now: Date) -
   for (r, start) in hours {
     guard let i = weeks.firstIndex(where: { start >= $0.start && start < $0.end }) else { continue }
     weeks[i].tokens += r.tokens; weeks[i].output += r.output
-    if let c = r.cost { weeks[i].cost += c } else if r.tokens > 0 { weeks[i].unpriced = true }
+    weeks[i].cost += r.knownCost
+    if r.cost == nil && r.tokens > 0 { weeks[i].unpriced = true }
   }
   return weeks
 }
