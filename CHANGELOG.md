@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.26.1 (2026-12-17)
+
+- EJAJ now counts GPT-6.3 Astra costs, including Fast mode and long prompts. Its API rates match GPT-6.2 Astra, whose existing rates were checked again against OpenAI's pricing page.
+- Checked: build and all tests, including prices for both Astra versions. The running dashboard's figures have not been compared by hand.
+
 ## 1.26.0 (2026-12-09)
 
 - When EJAJ can't read your Claude limits, an orange chip appears in the dashboard's top bar, next to the tab picker. With no usable Claude Code login it says "Sign in to Claude", and its Sign in button opens Terminal on `claude auth login`. EJAJ reads the limits again when you switch back to it. Any other failed read says "Limits unavailable" and shows the error, with a Try again button. A failed read that still has the last numbers behind it stays quiet.

@@ -285,7 +285,7 @@ struct LongContext: Equatable { var above: Int; var input: Double; var output: D
 struct Modifiers: Equatable { var fast: Double = 1; var long: LongContext? = nil }
 enum Pricing {
   // Standard API prices, checked against Anthropic's and OpenAI's pricing pages on 2026-11-05
-  // (Fable 5.2 on 2026-11-10; GPT-6.2 on 2026-12-07). gpt-5.3-codex-spark
+  // (Fable 5.2 on 2026-11-10; GPT-6.2 and GPT-6.3 Astra on 2026-12-17). gpt-5.3-codex-spark
   // and gpt-5-codex are not on OpenAI's page; their rates come from third-party price lists. For OpenAI models the
   // fifth rate is unused: Codex logs report one kind of cache write.
   static let bundled: [String: [Double]] = [
@@ -296,6 +296,7 @@ enum Pricing {
     "claude-fable-5-2": [8, 0.2, 10, 40, 16],
     "claude-opus-5-5": [4, 0.2, 5, 20, 8], "claude-sonnet-5-5": [2, 0.1, 2.5, 10, 4],
     "claude-haiku-5-5": [0.1, 0.01, 0.125, 0.5, 0.2], "gpt-6-sol": [2, 0.2, 2.5, 10, 4],
+    "gpt-6.3-astra": [8, 0.4, 10, 40, 20],
     "gpt-6.2-astra": [8, 0.4, 10, 40, 20], "gpt-6.2-sol": [2, 0.1, 2.5, 10, 5],
     "gpt-6.1-sol": [2, 0.1, 2.5, 10, 4], "gpt-6.1-terra": [1, 0.05, 1.25, 5, 2],
     "gpt-6-luna": [0.1, 0.01, 0.125, 0.5, 0.2],
@@ -314,8 +315,8 @@ enum Pricing {
       "gpt-5.5": Modifiers(fast: 2.5, long: openAILong),
     ]
     for id in [
-      "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
-      "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+      "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol",
+      "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
     ] { m[id] = Modifiers(fast: 2, long: openAILong) }
     return m
   }()

@@ -109,6 +109,8 @@ The gear icon in the dashboard has the settings.
 - **Launch at login**: registers EJAJ as a login item. It shows up in System Settings under General > Login Items.
 - **Edit prices (pricing.json)**: opens `~/Library/Application Support/EJAJ/pricing.json`, creating it with the bundled prices the first time.
 
+GPT-6.3 Astra and GPT-6.2 Astra both cost $8 for input, $0.40 for cache reads, $10 for cache writes and $40 for output per million tokens at standard API rates. See [OpenAI's pricing page](https://developers.openai.com/api/docs/pricing).
+
 Prices are in USD per million tokens, in this order: input, cache read, cache write, output, 1-hour cache write. A model can have one list of rates, or a list of dated entries that each apply from that day on:
 
 ```json

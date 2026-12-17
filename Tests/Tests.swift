@@ -337,11 +337,17 @@ import Foundation
     let longRow = row("gpt-6.1-sol", "long", provider: "gpt")
     precondition(near(longRow.costParts?.input, 4) && near(longRow.costParts?.output, 15))
     precondition(near(longRow.costParts?.read, 0.2) && near(row("gpt-5.5", "fast", provider: "gpt").costParts?.output, 75))
-    let astra = row("gpt-6.2-astra", nil, provider: "gpt")
     let sol = row("gpt-6.2-sol", nil, provider: "gpt")
-    precondition(near(astra.cost, 78.4) && near(row("gpt-6.2-astra", "fast", provider: "gpt").cost, 156.8))
+    for model in ["gpt-6.2-astra", "gpt-6.3-astra"] {
+      let parts = row(model, nil, provider: "gpt").costParts
+      precondition(Pricing.rates(model, on: "2026-12-17") == [8, 0.4, 10, 40, 20])
+      precondition(near(parts?.input, 8) && near(parts?.read, 0.4) && near(parts?.write, 30) && near(parts?.output, 40))
+      precondition(near(row(model, "fast", provider: "gpt").cost, 156.8))
+      precondition(near(row(model, "long", provider: "gpt").cost, 136.8))
+      precondition(near(row(model, "fast+long", provider: "gpt").cost, 273.6))
+      precondition(!Pricing.isLong(model, prompt: 272_000) && Pricing.isLong(model, prompt: 272_001))
+    }
     precondition(near(sol.cost, 19.6) && near(row("gpt-6.2-sol", "fast", provider: "gpt").cost, 39.2))
-    precondition(near(row("gpt-6.2-astra", "long", provider: "gpt").cost, 136.8))
     // Web searches: $10 per 1,000, on top of the tokens.
     let searched = row("claude-opus-5-5", nil, searches: 1000)
     precondition(near(searched.cost, 47.2) && near(searched.costParts?.search, 10) && searched.tokens == 5_000_000)
