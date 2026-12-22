@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.27.1 (2026-12-22)
+
+- Claude Opus 5.6 and Sonnet 5.6 have prices, so their requests count in the API cost. Before, they showed tokens but no cost. Both cost the same as the 5.5 models: Opus $4 per million input tokens, $20 output and $0.20 for cache reads, Sonnet $2, $10 and $0.10. Fast mode doubles the Opus 5.6 rates.
+- Checked: prices against Anthropic's pricing page on 22 December, build and all tests, including fast mode, US-only and both names. The running dashboard's figures have not been compared by hand.
+
 ## 1.27.0 (2026-12-18)
 
 - The Limits tab has a Claude / Codex switch. It shows one platform's weekly limit at a time and opens on Claude. Codex weeks have the same columns and cards as Claude's: Codex tokens and API cost, how far the limit got and what a whole limit cost at that rate.

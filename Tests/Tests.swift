@@ -170,7 +170,8 @@ import Foundation
     }
     print("PASS: exact token formatting, ECB rate parsing, conversion direction, invalid rates")
     for (id, name) in [
-      ("claude-opus-5-5", "Opus 5.5"), ("claude-fable-5-1", "Fable 5.1"), ("claude-fable-5-2", "Fable 5.2"), ("claude-opus-5", "Opus 5"),
+      ("claude-opus-5-5", "Opus 5.5"), ("claude-opus-5-6", "Opus 5.6"), ("claude-sonnet-5-6", "Sonnet 5.6"),
+      ("claude-fable-5-1", "Fable 5.1"), ("claude-fable-5-2", "Fable 5.2"), ("claude-opus-5", "Opus 5"),
       ("claude-opus-4-8", "Opus 4.8"), ("claude-haiku-5-5", "Haiku 5.5"), ("gpt-5.6-sol", "GPT-5.6 Sol"),
       ("gpt-6-astra", "GPT-6 Astra"), ("gpt-5.3-codex-spark", "GPT-5.3 Codex Spark"), ("gpt-5.5", "GPT-5.5"),
       ("gpt-5-codex", "GPT-5 Codex"), ("codex-auto-review", "Codex Auto Review"), ("unknown", "Unknown model"),
@@ -450,6 +451,14 @@ import Foundation
     var fable5m = row("claude-fable-5-2", nil)
     fable5m.write1h = 0
     precondition(near(fable5m.costParts?.write, 10))
+    // Opus 5.6 and Sonnet 5.6 cost what the 5.5 models do. Fast mode doubles Opus 5.6; Sonnet 5.6 has none.
+    precondition(Pricing.rates("claude-opus-5-6", on: "2026-12-22") == [4, 0.2, 5, 20, 8])
+    precondition(Pricing.rates("claude-sonnet-5-6", on: "2026-12-22") == [2, 0.1, 2.5, 10, 4])
+    precondition(near(row("claude-opus-5-6", nil).cost, 37.2) && near(row("claude-opus-5-6", "fast").cost, 74.4))
+    precondition(near(row("claude-opus-5-6", "fast+us").cost, 74.4 * 1.1))
+    precondition(near(row("claude-sonnet-5-6", nil).cost, 18.6))
+    precondition(near(row("claude-sonnet-5-6", "us").cost, 18.6 * 1.1))
+    precondition(near(row("claude-sonnet-5-6", "fast").cost, 18.6))
     // OpenAI long context: 2x input-side, 1.5x output. gpt-5.5 fast is 2.5x.
     let longRow = row("gpt-6.1-sol", "long", provider: "gpt")
     precondition(near(longRow.costParts?.input, 4) && near(longRow.costParts?.output, 15))

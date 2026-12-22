@@ -113,6 +113,8 @@ The gear icon in the dashboard has the settings.
 
 GPT-6.3 Astra and GPT-6.2 Astra both cost $8 for input, $0.40 for cache reads, $10 for cache writes and $40 for output per million tokens at standard API rates. See [OpenAI's pricing page](https://developers.openai.com/api/docs/pricing).
 
+Opus 5.6 and Sonnet 5.6 cost the same as Opus 5.5 and Sonnet 5.5. See [Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing).
+
 Prices are in USD per million tokens, in this order: input, cache read, cache write, output, 1-hour cache write. A model can have one list of rates, or a list of dated entries that each apply from that day on:
 
 ```json
@@ -127,7 +129,7 @@ Prices are in USD per million tokens, in this order: input, cache read, cache wr
 
 Some requests cost more than the list price, and EJAJ prices each request on its own:
 
-- **Fast mode.** Claude Code writes `"speed": "fast"` on the response. Codex writes `"service_tier": "priority"` (EJAJ takes `"fast"` too) in a settings snapshot before each turn, except before the first turn in builds older than 0.163. So a Codex log starts in the tier of its first snapshot, and a subagent without one runs in its parent's tier at the time it was spawned. Fable 5.2, Opus 5.5, Opus 5 and Opus 4.8 cost 2x. GPT-6 and GPT-5.6 cost 2x, gpt-5.5 2.5x.
+- **Fast mode.** Claude Code writes `"speed": "fast"` on the response. Codex writes `"service_tier": "priority"` (EJAJ takes `"fast"` too) in a settings snapshot before each turn, except before the first turn in builds older than 0.163. So a Codex log starts in the tier of its first snapshot, and a subagent without one runs in its parent's tier at the time it was spawned. Fable 5.2, Opus 5.6, Opus 5.5, Opus 5 and Opus 4.8 cost 2x. GPT-6 and GPT-5.6 cost 2x, gpt-5.5 2.5x.
 - **Long prompts.** Haiku 5.5 costs 5x once a prompt passes 100,000 tokens, cache reads and writes included. OpenAI charges 2x input and 1.5x output past 272,000.
 - **US-only inference.** `"inference_geo": "us"` costs 1.1x on every Claude rate.
 - **Web search.** $10 per 1,000 searches, on top of the tokens.
