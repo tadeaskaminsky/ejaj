@@ -11,7 +11,7 @@ scripts/build.sh
 
 This compiles `build/EJAJ`, `build/collector-tests` and `build/window-tests` with `swiftc -O` for arm64 macOS 13+, then runs both tests. `window-tests` (from `Tests/WindowTests.swift`) puts the real dashboard into a window, so it needs a logged-in session with a window server and fails over SSH. It prints compiler errors only (warnings are filtered) and ends with `built build/EJAJ`. Anything else is a failure: `BUILD FAILED: ...` or `TESTS FAILED`.
 
-There is no Xcode project and no Swift package. The app is five files in `Sources/` plus the static libzstd in `Vendor/zstd/`, linked through `EJAJ-Bridging.h`. Add new Swift files to the `compile` lines in `scripts/build.sh`, and to `scripts/render-calendar.sh` if the calendar code needs them.
+There is no Xcode project and no Swift package. The app is five files in `Sources/` plus the static libzstd in `Vendor/zstd/`, linked through `EJAJ-Bridging.h`. Add new Swift files to the `compile` lines in `scripts/build.sh`, and to `scripts/render-calendar.sh` and `scripts/render-limits.sh` if the views need them.
 
 ## When a test fails
 
@@ -30,6 +30,7 @@ It reports `Tests.swift:<line>: Precondition failed`. Check the expectation befo
 - The collector and the calendar math live in `Sources/Models.swift` and must stay testable without SwiftUI. Put new logic there as plain functions over plain values (see `dayAverage` and `weekAverage`, which take `[String: Double]` keyed by `yyyy-MM-dd`), and keep colours and text layout in `Views.swift`.
 - The updater (`Sources/Update.swift`) follows it too: parsing the release, comparing versions and the swap script are tested, the downloads aren't.
 - The plan limits (`Sources/Plan.swift`) follow the same split: parsing the usage response, the week projection and the credentials merge are plain functions with tests. The Keychain and network calls (`ClaudeKeychain`, `ClaudePlan`) aren't tested and must never print or log a token.
+- The collector reads formats the agents own and change without notice. A change that reads a new field from the logs is checked against this Mac's real logs too (a scratch `main` calling `Collector().collect(home:)`), because the fixtures only hold the shapes you expected. The Codex limits looked right in tests and were wrong on real logs until then; see the `check-limits-layout` skill.
 - Dates are Europe/Bratislava days. Use `dayFormatter` and `bratislava`, never `Calendar.current`.
 - Each test group ends with a `print("PASS: ...")` line. Add one for new groups so the output shows they ran.
 - Formatting follows `.swift-format` (2 spaces, 120 columns).

@@ -375,11 +375,16 @@ private let slovakTime: DateFormatter = {
   {
     didSet { UserDefaults.standard.set(try? JSONEncoder().encode(weekPeakLog), forKey: "weekPeaks") }
   }
-  // Every weekly window back to the first Claude usage, newest first. nil until EJAJ has read a weekly reset once.
-  func limitWeekHistory() -> [LimitWeek]? {
+  // Every weekly window back to the first usage of the provider (claude or gpt), newest first. nil until EJAJ has
+  // read a weekly reset once: from the Claude plan, or for Codex from the rate limits in the Codex logs.
+  func limitWeekHistory(provider: String = "claude") -> [LimitWeek]? {
+    let hourly = counted(dataset?.hourly ?? [], from: countFrom)
+    if provider == "gpt" {
+      let peaks = dataset?.codexWeekPeaks ?? []
+      return peaks.isEmpty ? nil : codexLimitWeeks(hourly: hourly, peaks: peaks, now: Date())
+    }
     guard let reset = plan?.weekly?.resetsAt ?? weekPeakLog.last?.reset else { return nil }
-    return limitWeeks(
-      hourly: counted(dataset?.hourly ?? [], from: countFrom), reset: reset, peaks: weekPeakLog, now: Date())
+    return limitWeeks(hourly: hourly, reset: reset, peaks: weekPeakLog, now: Date())
   }
   // When the 5-hour and weekly limits run out at the current pace. Measured at the last read, not at the clock, so
   // the time doesn't creep later between reads while `used` stands still.
@@ -1619,6 +1624,8 @@ struct Dashboard: View {
   @ViewState var recordSpan = RecordSpan.day
   @ViewState var helpTab: String?
   @ViewState var showAddFolder = false
+  // The Limits tab shows one platform's weekly limit at a time, Claude when EJAJ opens.
+  @ViewState var limitsProvider = "claude"
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   // The last tab is remembered; 1.11 called the Projects tab Analytics.
   @ViewState var tab: String = {
@@ -1679,8 +1686,11 @@ struct Dashboard: View {
           UserDefaults.standard.set($0, forKey: "tab"); if firstVisitHelp($0) { helpTab = $0 }
         }.onAppear { if firstVisitHelp(tab) { helpTab = tab } }
         HStack(spacing: 12) {
-          // The weekly limit is Claude's, so the Limits tab has no platform to pick.
-          if tab != "limits" {
+          // Each platform has its own weekly limit, so the Limits tab picks one of them, never All.
+          if tab == "limits" {
+            PillPicker(
+              selection: $limitsProvider, options: ["claude", "gpt"].map { ($0, providerName($0), providerColor($0)) })
+          } else {
             PillPicker(
               selection: $store.provider,
               options: [("all", "All", nil), ("claude", "Claude", orange), ("gpt", "Codex", blue)])
@@ -1696,7 +1706,7 @@ struct Dashboard: View {
               options: [(RecordSpan.day, "Days", nil), (.week, "Weeks", nil), (.month, "Months", nil)])
               .help("What the records rank")
           } else if tab == "limits" {
-            Text("Claude only, all time").font(.system(size: 12)).foregroundStyle(muted)
+            Text("All time").font(.system(size: 12)).foregroundStyle(muted)
           } else {
           PillPicker(
             selection: $store.days,
@@ -1731,7 +1741,7 @@ struct Dashboard: View {
           case "sessions": SessionsView(store: store)
           case "records": RecordsView(store: store, span: recordSpan)
           case "patterns": PatternsView(store: store)
-          case "limits": LimitsView(store: store)
+          case "limits": LimitsView(store: store, provider: limitsProvider)
           default: overview(rows: rows, both: both)
           }
         }.id(tab).transition(arrival(reduceMotion))
@@ -2349,11 +2359,14 @@ struct RecordsView: View {
     }
   }
 }
-// The Limits tab: one row per Claude weekly limit, reset to reset, with what Claude Code spent in it, how far the
-// limit got and what a whole limit cost at that rate. Ignores the range and the platform: the limit is Claude's.
+// The Limits tab: one row per weekly limit of Claude or Codex, reset to reset, with what Claude Code or Codex spent
+// in it, how far the limit got and what a whole limit cost at that rate. Ignores the range and the platform picker:
+// it has its own Claude / Codex one.
 struct LimitsView: View {
   @ObservedObject var store: UsageStore
+  var provider = "claude"
   var now = Date()
+  private var codex: Bool { provider == "gpt" }
   private static let day = formatter("d MMM"), stamp = formatter("EEE d MMM HH:mm")
   private static func formatter(_ format: String) -> DateFormatter {
     let f = DateFormatter(); f.dateFormat = format; f.locale = Locale(identifier: "en_US")
@@ -2364,7 +2377,7 @@ struct LimitsView: View {
     LimitsView.day.string(from: roundedToMinute(w.start)) + " – " + LimitsView.day.string(from: roundedToMinute(w.end))
   }
   var body: some View {
-    if let weeks = store.limitWeekHistory() {
+    if let weeks = store.limitWeekHistory(provider: provider) {
       let sum = limitSummary(weeks), money = { (v: Double?) in v.map(store.money) ?? "–" }
       VStack(alignment: .leading, spacing: 16) {
         HStack(spacing: 16) {
@@ -2385,7 +2398,11 @@ struct LimitsView: View {
       }
     } else {
       Panel {
-        EmptyNote(text: "EJAJ hasn't read your Claude weekly limit yet. It needs Claude Code signed in on this Mac.")
+        EmptyNote(
+          text: codex
+            ? "EJAJ hasn't found a Codex weekly limit in the Codex logs. Codex writes it there as you work, on plans "
+              + "that have one."
+            : "EJAJ hasn't read your Claude weekly limit yet. It needs Claude Code signed in on this Mac.")
       }
     }
   }
@@ -2396,9 +2413,10 @@ struct LimitsView: View {
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 8) {
           Image(systemName: "gauge.with.dots.needle.67percent").foregroundStyle(muted)
-          Text("Claude weekly limits").font(.system(size: 16, weight: .semibold))
+          Text(providerName(provider) + " weekly limits").font(.system(size: 16, weight: .semibold))
           Spacer()
-          Text("Reset to reset · Claude Code only · all time").font(.system(size: 12)).foregroundStyle(muted)
+          Text("Reset to reset · " + (codex ? "Codex" : "Claude Code") + " only · all time").font(.system(size: 12))
+            .foregroundStyle(muted)
         }.padding(.bottom, 6)
         HStack(spacing: 16) {
           Text("WEEK").frame(width: 230, alignment: .leading)
@@ -2461,7 +2479,10 @@ struct LimitsView: View {
       Text("–").font(.system(size: 12)).foregroundStyle(muted)
     } else {
       Text("not read").font(.system(size: 12)).foregroundStyle(muted)
-        .help("EJAJ wasn't reading the limit that week. It keeps each week's peak from now on.")
+        .help(
+          codex
+            ? "EJAJ found no reading of the plan's weekly limit in the Codex logs for that week."
+            : "EJAJ wasn't reading the limit that week. It keeps each week's peak from now on.")
     }
   }
 }

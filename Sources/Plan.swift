@@ -337,12 +337,12 @@ func addPlanSample(_ samples: [PlanSample], _ limits: PlanLimits, at now: Date) 
   ]
 }
 enum LimitKind { case fiveHour, weekly }
-// Claude's hourly rows with the moment each hour starts, in whole Bratislava hours.
-func claudeHours(_ hourly: [UsageRow]) -> [(row: UsageRow, start: Date)] {
+// One provider's hourly rows (Claude's by default) with the moment each hour starts, in whole Bratislava hours.
+func usageHours(_ hourly: [UsageRow], provider: String = "claude") -> [(row: UsageRow, start: Date)] {
   let cal = bratislava
   var days: [String: Date] = [:]
   return hourly.compactMap { r in
-    guard r.provider == "claude", let hour = r.hour, let day = days[r.date] ?? dayFormatter.date(from: r.date),
+    guard r.provider == provider, let hour = r.hour, let day = days[r.date] ?? dayFormatter.date(from: r.date),
       let start = cal.date(bySettingHour: hour, minute: 0, second: 0, of: day)
     else { return nil }
     days[r.date] = day
@@ -376,7 +376,7 @@ func limitCapacity(
       .min { abs($0.at.timeIntervalSince(t)) < abs($1.at.timeIntervalSince(t)) }
   }
   var byHour: [TimeInterval: (tokens: Double, output: Double)] = [:]
-  for (r, start) in claudeHours(hourly) {
+  for (r, start) in usageHours(hourly) {
     let old = byHour[start.timeIntervalSince1970] ?? (0, 0)
     byHour[start.timeIntervalSince1970] = (old.tokens + Double(r.tokens), old.output + Double(r.output))
   }
@@ -511,7 +511,7 @@ func weekPeaks(from samples: [PlanSample], into peaks: [WeekPeak] = []) -> [Week
   }
 }
 
-// One weekly-limit window, reset to reset, with what Claude Code used in it.
+// One weekly-limit window, reset to reset, with what Claude Code (or Codex) used in it.
 struct LimitWeek: Equatable {
   var start: Date; var end: Date
   var tokens = 0; var output = 0; var cost = 0.0; var unpriced = false
@@ -529,7 +529,7 @@ func limitWeeks(hourly: [UsageRow], reset: Date, peaks: [WeekPeak], now: Date) -
   let week: TimeInterval = 604_800
   var anchor = roundedToMinute(reset)
   while anchor <= now { anchor.addTimeInterval(week) }
-  let hours = claudeHours(hourly), known = peaks.map { roundedToMinute($0.reset) }
+  let hours = usageHours(hourly), known = peaks.map { roundedToMinute($0.reset) }
   var ends = [anchor]
   if let first = hours.map(\.start).min() {
     while let end = ends.last, end > first {
@@ -547,6 +547,11 @@ func limitWeeks(hourly: [UsageRow], reset: Date, peaks: [WeekPeak], now: Date) -
       start: start, end: end,
       peak: peaks.filter { abs(roundedToMinute($0.reset).timeIntervalSince(end)) < 1_800 }.map(\.peak).max())
   }
+  return addUsage(hours, to: weeks)
+}
+// The weeks with each hour's usage added to the week its hour starts in.
+private func addUsage(_ hours: [(row: UsageRow, start: Date)], to weeks: [LimitWeek]) -> [LimitWeek] {
+  var weeks = weeks
   for (r, start) in hours {
     guard let i = weeks.firstIndex(where: { start >= $0.start && start < $0.end }) else { continue }
     weeks[i].tokens += r.tokens; weeks[i].output += r.output
@@ -555,8 +560,49 @@ func limitWeeks(hourly: [UsageRow], reset: Date, peaks: [WeekPeak], now: Date) -
   }
   return weeks
 }
+// Whether a Codex model has a weekly limit of its own, apart from the plan's: GPT-5.3 Codex Spark. Its readings and
+// its usage stay out of the plan's weeks.
+func hasOwnCodexLimit(_ model: String) -> Bool { model.hasSuffix("-spark") }
+// The Codex weekly windows back to the first Codex usage, newest first, without the usage of models that have a limit
+// of their own. Codex starts a window at the first use after
+// the last one ran out and sometimes resets one early, so its windows don't follow one another a week apart. Each
+// reset the logs hold ends a window that began 7 days before it, and a window the next one began inside ended early,
+// at that start. A stretch without a reading (before Codex logged limits, or a week it logged none) gets plain weeks
+// back from the window after it, the oldest cut at the window before. After the last reset, plain weeks run on to
+// the one holding `now`.
+func codexLimitWeeks(hourly: [UsageRow], peaks: [WeekPeak], now: Date) -> [LimitWeek] {
+  let week: TimeInterval = 604_800
+  let hours = usageHours(hourly, provider: "gpt").filter { !hasOwnCodexLimit($0.row.model) }
+  let first = hours.map(\.start).min()
+  let read = Dictionary(peaks.map { (roundedToMinute($0.reset), $0.peak) }, uniquingKeysWith: max)
+  let resets = read.keys.sorted()
+  guard let last = resets.last else { return [] }
+  var ahead = [last]
+  while let end = ahead.last, end <= now { ahead.append(end.addingTimeInterval(week)) }
+  var weeks = ahead.dropFirst().reversed().map { LimitWeek(start: $0.addingTimeInterval(-week), end: $0) }
+  // Plain weeks back from the oldest window so far, down to `floor`, or with no floor down to the first use's hour.
+  // The plain week nearest the floor reaches down to it when less than a day would be left, so no sliver of a row is
+  // left over, and a gap under an hour widens the window above it instead.
+  func fill(down floor: Date?) {
+    guard var end = weeks.last?.start, let stop = floor ?? first else { return }
+    if end > stop, end.timeIntervalSince(stop) < 3_600 { weeks[weeks.count - 1].start = stop; return }
+    while floor == nil ? end > stop : end.timeIntervalSince(stop) > 600 {
+      let plain = end.addingTimeInterval(-week)
+      let start = floor.map { plain.timeIntervalSince($0) < 86_400 ? $0 : plain } ?? plain
+      weeks.append(LimitWeek(start: start, end: end)); end = start
+    }
+  }
+  for reset in resets.reversed() {
+    let start = reset.addingTimeInterval(-week)
+    if let next = weeks.last?.start, start >= next { continue }  // a later window began before this one did
+    fill(down: reset)
+    weeks.append(LimitWeek(start: start, end: min(reset, weeks.last?.start ?? reset), peak: read[reset]))
+  }
+  fill(down: nil)
+  return addUsage(hours, to: weeks)
+}
 
-// The cards above the Limits table, over the finished weeks with Claude usage (the running one left out).
+// The cards above the Limits table, over the finished weeks with usage (the running one left out).
 struct LimitSummary: Equatable {
   var weeks = 0; var averageCost: Double? = nil; var dearest: Double? = nil
   var peaks = 0; var averagePeak: Double? = nil; var full = 0

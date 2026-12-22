@@ -88,6 +88,84 @@ import Foundation
       // No usage at all still gives the week that is running.
       let none = limitWeeks(hourly: [], reset: reset, peaks: [], now: reset.addingTimeInterval(-60))
       precondition(none.count == 1 && none[0].start == reset.addingTimeInterval(-604_800))
+      // Codex windows come from the resets its logs hold. R1 and R2 are a week apart; R3 resets three days after
+      // R2, so the R2 window ended early when R3's began. R0 sits ten days before R1, leaving a 3-day stretch without
+      // a reading, which gets a short plain week. A week of usage before R0 gets a plain week too, and the Claude row
+      // never counts. `now` is past R3, so a plain week runs on after it.
+      let r1 = isoDate("2026-11-05T10:00:00Z")!, day: TimeInterval = 86_400
+      let r0 = r1.addingTimeInterval(-10 * day), r2 = r1.addingTimeInterval(7 * day)
+      let r3 = r2.addingTimeInterval(3 * day)
+      let codexPeaks = [
+        WeekPeak(reset: r0, peak: 30), WeekPeak(reset: r1, peak: 40),
+        WeekPeak(reset: r2.addingTimeInterval(1), peak: 100), WeekPeak(reset: r3, peak: 12),
+      ]
+      func gpt(_ at: Date, _ output: Int) -> UsageRow {
+        let local = dayFormatter.string(from: at), hour = bratislava.component(.hour, from: at)
+        return UsageRow(date: local, provider: "gpt", model: "gpt-5.5", source: "t", output: output, hour: hour)
+      }
+      let codexHourly = [
+        gpt(r3.addingTimeInterval(day), 1), gpt(r3.addingTimeInterval(-day), 2),
+        gpt(r2.addingTimeInterval(-5 * day), 4), gpt(r1.addingTimeInterval(-day), 8),
+        gpt(r1.addingTimeInterval(-8 * day), 16),
+        gpt(r0.addingTimeInterval(-day), 32), gpt(r0.addingTimeInterval(-9 * day), 64),
+        // Spark has a limit of its own, so its usage stays out of the plan's weeks.
+        UsageRow(
+          date: dayFormatter.string(from: r1), provider: "gpt", model: "gpt-5.3-codex-spark", source: "t", output: 500,
+          hour: 9),
+        UsageRow(
+          date: dayFormatter.string(from: r1), provider: "claude", model: "claude-opus-5", source: "t", output: 999,
+          hour: 9),
+      ]
+      let cw = codexLimitWeeks(hourly: codexHourly, peaks: codexPeaks, now: r3.addingTimeInterval(day))
+      let w7 = 7 * day
+      precondition(cw.map(\.end) == [r3 + w7, r3, r3 - w7, r1, r1 - w7, r0, r0 - w7], "\(cw.map(\.end))")
+      precondition(cw.map(\.start) == [r3, r3 - w7, r1, r1 - w7, r0, r0 - w7, r0 - 2 * w7], "\(cw.map(\.start))")
+      precondition(cw.map(\.peak) == [nil, 12, 100, 40, nil, 30, nil], "\(cw.map(\.peak))")
+      precondition(cw.map(\.output) == [1, 2, 4, 8, 16, 32, 64], "\(cw.map(\.output))")
+      precondition(codexLimitWeeks(hourly: codexHourly, peaks: [], now: r3).isEmpty)
+      // A gap of half an hour joins the window above it; a gap of 7 days and 2 hours is one longer plain week.
+      let tight = codexLimitWeeks(
+        hourly: [], peaks: [WeekPeak(reset: r1, peak: 5), WeekPeak(reset: r1 + w7 + 1_800, peak: 6)], now: r1)
+      precondition(tight.map(\.start) == [r1, r1 - w7] && tight.map(\.end) == [r1 + w7 + 1_800, r1], "\(tight)")
+      let loose = codexLimitWeeks(
+        hourly: [], peaks: [WeekPeak(reset: r1, peak: 5), WeekPeak(reset: r1 + 2 * w7 + 7_200, peak: 6)], now: r1)
+      precondition(loose.map(\.start) == [r1 + w7 + 7_200, r1, r1 - w7], "\(loose)")
+      // The first use falls in the hour the oldest window starts in, a few minutes before it: that row takes it in.
+      let firstHour = codexLimitWeeks(
+        hourly: [gpt(r1 - w7, 3)], peaks: [WeekPeak(reset: r1.addingTimeInterval(300), peak: 5)], now: r1)
+      precondition(firstHour.count == 1 && firstHour[0].start == r1 - w7 && firstHour[0].output == 3, "\(firstHour)")
+      // The weekly entry of Codex's rate_limits, wherever it sits; a plan with only a 30-day window has none.
+      let at = "2026-12-17T12:00:00Z", parse = { (s: String) in isoDate(s) }
+      let both: [String: Any] = [
+        "primary": ["used_percent": 82.0, "window_minutes": 300, "resets_at": 1_797_522_360],
+        "secondary": ["used_percent": 13.0, "window_minutes": 10_080, "resets_at": 1_798_109_160],
+      ]
+      let read = Collector.codexWeekly(both, at: at, date: parse)!
+      precondition(read.used == 13 && read.reset == Date(timeIntervalSince1970: 1_798_109_160))
+      func weekly(_ w: [String: Any]) -> [String: Any] {
+        ["primary": w.merging(["window_minutes": 10_080]) { a, _ in a }]
+      }
+      let monthly: [String: Any] = [
+        "primary": ["used_percent": 4, "window_minutes": 43_200, "resets_at": 1_798_109_160]
+      ]
+      precondition(Collector.codexWeekly(monthly, at: at, date: parse) == nil)
+      precondition(Collector.codexWeekly(nil, at: at, date: parse) == nil)
+      let fromWait = Collector.codexWeekly(weekly(["used_percent": 7, "resets_in_seconds": 60]), at: at, date: parse)!
+      precondition(fromWait.used == 7 && fromWait.reset == isoDate(at)!.addingTimeInterval(60))
+      // resets_at wins over resets_in_seconds.
+      let atBoth = weekly(["used_percent": 7, "resets_at": 1_798_109_160, "resets_in_seconds": 60])
+      let preferred = Collector.codexWeekly(atBoth, at: at, date: parse)!
+      precondition(preferred.reset == Date(timeIntervalSince1970: 1_798_109_160))
+      // 0 % names a window that never started; a reset in milliseconds, in the past or without a readable record
+      // time is no reading; nor is a window without its percentage.
+      for bad in [
+        weekly(["used_percent": 0, "resets_at": 1_798_109_160]),
+        weekly(["used_percent": 5, "resets_at": 1_798_109_160_000]),
+        weekly(["used_percent": 5, "resets_at": 1_700_000_000]), weekly(["resets_at": 1_798_109_160]),
+      ] {
+        precondition(Collector.codexWeekly(bad, at: at, date: parse) == nil, "\(bad)")
+      }
+      precondition(Collector.codexWeekly(atBoth, at: "garbage", date: parse) == nil)
       print("PASS: weekly limit windows, their peaks and the cost of a whole limit")
     }
     print("PASS: exact token formatting, ECB rate parsing, conversion direction, invalid rates")
@@ -134,11 +212,14 @@ import Foundation
     let c = root.appendingPathComponent(".codex/sessions"), a = root.appendingPathComponent(".claude/projects")
     try FileManager.default.createDirectory(at: c, withIntermediateDirectories: true);
     try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true)
-    func event(_ i: Int, _ o: Int) -> [String: Any] {
+    func event(_ i: Int, _ o: Int, week: Double? = nil) -> [String: Any] {
       [
         "timestamp": "2026-09-05T12:00:00Z", "type": "event_msg",
         "payload": [
           "type": "token_count",
+          "rate_limits": week.map {
+            ["secondary": ["used_percent": $0, "window_minutes": 10_080, "resets_at": 1_789_000_000]]
+          } as Any,
           "info": [
             "total_token_usage": ["input_tokens": i, "cached_input_tokens": 20, "output_tokens": o],
             "last_token_usage": ["input_tokens": i, "cached_input_tokens": 20, "output_tokens": o],
@@ -148,11 +229,45 @@ import Foundation
     }
     // The first token_count arrives before turn_context names the model; it must still count for gpt-5.6-sol.
     let events: [[String: Any]] = [
-      event(100, 10), ["type": "turn_context", "payload": ["model": "gpt-5.6-sol"]], event(100, 10), event(150, 15),
+      event(100, 10, week: 9), ["type": "turn_context", "payload": ["model": "gpt-5.6-sol"]], event(100, 10),
+      event(150, 15, week: 12),
+      // Spark's own limit rides along in the same session; it isn't the plan's.
+      [
+        "timestamp": "2026-09-05T12:00:00Z", "type": "event_msg",
+        "payload": [
+          "type": "token_count",
+          "rate_limits": [
+            "limit_id": "codex_bengalfox",
+            "primary": ["used_percent": 50, "window_minutes": 10_080, "resets_at": 1_788_900_000],
+          ],
+        ],
+      ],
     ]
     let lines = try events.map { String(data: try JSONSerialization.data(withJSONObject: $0), encoding: .utf8)! }
       .joined(separator: "\n");
     try lines.write(to: c.appendingPathComponent("one.jsonl"), atomically: true, encoding: .utf8)
+    // A Spark session logs Spark's limit under the plan's id; it isn't the plan's either.
+    // Its reading comes before the turn_context that names the model, and still waits for it.
+    let spark: [[String: Any]] = [
+      [
+        "timestamp": "2026-09-05T12:00:00Z", "type": "event_msg",
+        "payload": [
+          "type": "token_count",
+          "rate_limits": [
+            "limit_id": "codex",
+            "primary": ["used_percent": 70, "window_minutes": 10_080, "resets_at": 1_788_800_000],
+          ],
+        ],
+      ],
+      ["type": "turn_context", "payload": ["model": "gpt-5.3-codex-spark"]],
+    ]
+    let sparkRoot = root.appendingPathComponent("spark")
+    let sparkLogs = sparkRoot.appendingPathComponent(".codex/sessions")
+    try FileManager.default.createDirectory(at: sparkLogs, withIntermediateDirectories: true)
+    try spark.map { String(data: try JSONSerialization.data(withJSONObject: $0), encoding: .utf8)! }
+      .joined(separator: "\n")
+      .write(to: sparkLogs.appendingPathComponent("one.jsonl"), atomically: true, encoding: .utf8)
+    precondition(Collector(environment: [:]).collect(home: sparkRoot).codexWeekPeaks == [])
     let msg: [String: Any] = [
       "timestamp": "2026-09-05T12:00:00Z", "requestId": "req",
       "message": [
@@ -169,6 +284,8 @@ import Foundation
     let g = data.rows.first { $0.provider == "gpt" }!; let cl = data.rows.first { $0.provider == "claude" }!
     precondition(g.input == 130 && g.cached == 20 && g.output == 15 && g.requests == 2)
     precondition(g.model == "gpt-5.6-sol" && !data.rows.contains { $0.model == "unknown" })
+    // The Codex weekly limit in the logs: one week, its highest reading.
+    precondition(data.codexWeekPeaks == [WeekPeak(reset: Date(timeIntervalSince1970: 1_789_000_000), peak: 12)])
     // Hourly rows: 12:00Z is 14:00 in Bratislava; per-hour totals add up to the daily rows and stay out of rows.
     let hours = data.hourly ?? []
     precondition(hours.count == 2 && hours.allSatisfy { $0.hour == 14 && $0.date == "2026-09-05" })

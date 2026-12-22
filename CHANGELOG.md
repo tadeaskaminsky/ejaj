@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.27.0 (2026-12-18)
+
+- The Limits tab has a Claude / Codex switch. It shows one platform's weekly limit at a time and opens on Claude. Codex weeks have the same columns and cards as Claude's: Codex tokens and API cost, how far the limit got and what a whole limit cost at that rate.
+- EJAJ reads the Codex limit from Codex's own logs, which record it with every answer, so Codex weeks have a percentage as far back as the logs go. Codex starts a window at the first use and OpenAI sometimes resets one early, so a Codex row follows the resets in the logs and can be shorter than 7 days.
+- Only the plan's limit counts. GPT-5.3 Codex Spark has a limit of its own, and its sessions are left out.
+- Checked: build and all tests, including the Codex windows, early resets, gaps and the Spark filter, and a render of the tab from this Mac's real logs. Not checked: clicking the switch in the running app.
+
 ## 1.26.1 (2026-12-17)
 
 - EJAJ now counts GPT-6.3 Astra costs, including Fast mode and long prompts. Its API rates match GPT-6.2 Astra, whose existing rates were checked again against OpenAI's pricing page.

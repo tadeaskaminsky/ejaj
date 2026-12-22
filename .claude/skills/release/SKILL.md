@@ -26,7 +26,7 @@ description: Ship a new EJAJ version. Bumps the version in Resources/Info.plist,
 
 5. **Check** that it came back up: `pgrep -fl EJAJ.app` should list the installed path.
 
-6. **Commit** the source change, the plist, the changelog and the readme together. The message title names the change and ends with the version in brackets, for example `Compare the calendar week with the average week (1.8.1)`. Commits are GPG-signed through the user's global git config. Don't turn signing off. If gpg asks for the YubiKey PIN, let the user enter it.
+6. **Commit** the source change, the plist, the changelog and the readme together. The message title names the change and ends with the version in brackets, for example `Compare the calendar week with the average week (1.8.1)`. Commits are GPG-signed through the user's global git config. Don't turn signing off. If gpg asks for the YubiKey PIN, let the user enter it. When signing fails with "Operation cancelled" (the PIN prompt can't open from a session), leave the change staged, give the user the `git commit -m "..."` line to run in their own terminal, and go on with the rest only after it is committed.
 
 7. **Publish on GitHub.** Other people update from inside the app, and it only sees GitHub releases, so a version isn't out for them until it is published. Publishing pushes `main` and creates a public release, so ask the user first, every time.
 

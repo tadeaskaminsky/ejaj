@@ -60,6 +60,9 @@ struct Dataset: Codable {
   // How many log files each session folder from the gear menu gave, keyed by the path as added. A folder that
   // doesn't exist has no entry.
   var folderLogs: [String: Int]? = nil
+  // The highest Codex weekly percentage of each weekly window, from the rate limits Codex writes into its logs, for
+  // the Limits tab. Snapshots before 1.27 have none.
+  var codexWeekPeaks: [WeekPeak]? = nil
 }
 struct RefreshDecision: Equatable { var adopt: Bool; var persist: Bool }
 func refreshDecision(current: Dataset?, incoming: Dataset) -> RefreshDecision {
@@ -679,6 +682,9 @@ final class Collector: @unchecked Sendable {
     // The session this log belongs to (the root thread for a subagent) and its working folder.
     case meta(String, String?)
     case usage(String, [String: Int], [String: Int]?)
+    // A reading of a Codex weekly limit: the percentage used, when the week resets and the limit's id (codex for
+    // the plan's limit, codex_<name> for a model's own one).
+    case weekly(Double, Date, String?)
   }
   private struct Message {
     let key: String; let ts: String; let model: String; let vals: [Int]; let score: Int
@@ -816,6 +822,7 @@ final class Collector: @unchecked Sendable {
     let beforeSkipped = skipped, beforeUnreadable = unreadable
     var records: [CodexRecord] = []
     var metaSeen = false
+    var lastWeekly: (used: Double, reset: Date)?
     lines(url) { r in
       let type = r["type"] as? String ?? "", p = r["payload"] as? [String: Any] ?? [:]
       if type == "session_meta", let id = p["id"] as? String { records.append(.session(id)) }
@@ -838,6 +845,16 @@ final class Collector: @unchecked Sendable {
         records.append(.fast(["fast", "priority"].contains(tier.lowercased()), r["timestamp"] as? String ?? ""))
       }
       if type == "turn_context" { records.append(.model(p["model"] as? String ?? "unknown")) }
+      if type == "event_msg", p["type"] as? String == "token_count",
+        let reading = Collector.codexWeekly(
+          p["rate_limits"], at: r["timestamp"] as? String ?? "", date: { self.timestamp($0) })
+      {
+        if lastWeekly.map({ $0.used != reading.used || $0.reset != reading.reset }) ?? true {
+          records.append(
+            .weekly(reading.used, reading.reset, (p["rate_limits"] as? [String: Any])?["limit_id"] as? String))
+        }
+        lastWeekly = reading
+      }
       guard type == "event_msg", p["type"] as? String == "token_count", let info = p["info"] as? [String: Any],
         let raw = info["total_token_usage"] as? [String: Any]
       else { return }
@@ -851,6 +868,24 @@ final class Collector: @unchecked Sendable {
       codexCache.removeValue(forKey: url.path)
     }
     return records
+  }
+  // The weekly window of a token_count's rate_limits: the entry, primary or secondary, whose window is 7 days. Its
+  // reset is resets_at (seconds since 1970), or resets_in_seconds after the record. nil without a weekly window
+  // (a plan with a 30-day one), at 0 % (before a window's first use Codex gives a reset a week from the moment it
+  // is asked, which names a window that never started), and for a reset that isn't within a week after the record.
+  static func codexWeekly(_ limits: Any?, at ts: String, date: (String) -> Date?) -> (used: Double, reset: Date)? {
+    guard let limits = limits as? [String: Any], let now = date(ts) else { return nil }
+    for key in ["secondary", "primary"] {
+      guard let w = limits[key] as? [String: Any], (w["window_minutes"] as? NSNumber)?.intValue == 10_080,
+        let used = (w["used_percent"] as? NSNumber)?.doubleValue, used > 0
+      else { continue }
+      let reset =
+        (w["resets_at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+        ?? (w["resets_in_seconds"] as? NSNumber).map { now.addingTimeInterval($0.doubleValue) }
+      guard let reset, reset > now, reset.timeIntervalSince(now) <= 604_800 + 3_600 else { continue }
+      return (used, reset)
+    }
+    return nil
   }
   // The tier each Codex log starts in. A log with its own snapshots starts in the first one: older builds write
   // none before the first turn, and turns 1 and 2 nearly always share a tier. A subagent without snapshots runs in
@@ -1017,6 +1052,7 @@ final class Collector: @unchecked Sendable {
     let codexLogs = codexFiles.map { ($0, codexRecords($0, stamp: stamps[$0.path])) }
     let startTier = Collector.startTiers(
       codexLogs.map { $0.1 }, date: { self.timestamp($0) })
+    var codexPeaks: [WeekPeak] = []
     for (index, (path, records)) in codexLogs.enumerated() {
       // While Codex compresses, a rollout exists as .jsonl and .jsonl.zst; both must name the same session.
       var prev: [String: Int] = [:]; var model: String?; var fast = startTier[index]
@@ -1033,14 +1069,30 @@ final class Collector: @unchecked Sendable {
       func flush(_ name: String) {
         for p in pending { usage(p.ts, name, p.vals, prompt: p.prompt, fast: p.fast) }; pending = []
       }
-      defer { flush("unknown") }
+      // Weekly readings wait for the model too: Spark's sessions log Spark's limit under the plan's id.
+      var pendingWeekly: [(used: Double, reset: Date, limit: String?)] = []
+      func weekly(_ used: Double, _ reset: Date, _ limit: String?, model: String) {
+        // Only the plan's limit. A model with its own limit (Spark, codex_bengalfox) logs that one, and in its own
+        // sessions under the plan's id.
+        guard limit ?? "codex" == "codex", !hasOwnCodexLimit(model) else { return }
+        codexPeaks = addWeekPeak(codexPeaks, used: used, reset: reset)
+      }
+      defer {
+        flush("unknown")
+        for w in pendingWeekly { weekly(w.used, w.reset, w.limit, model: "unknown") }
+      }
       for record in records {
         switch record {
         case .session(let id): sid = id
-        case .model(let name): model = name; flush(name)
+        case .model(let name):
+          model = name; flush(name)
+          for w in pendingWeekly { weekly(w.used, w.reset, w.limit, model: name) }
+          pendingWeekly = []
         case .parent: break
         case .meta(let root, let folder): session = root; cwd = folder
         case .fast(let value, _): fast = value
+        case .weekly(let used, let reset, let limit):
+          if let model { weekly(used, reset, limit, model: model) } else { pendingWeekly.append((used, reset, limit)) }
         case .usage(let ts, let t, let last):
           let signature = t.keys.sorted().map { "\($0):\(t[$0]!)" }.joined(separator: ","), key = sid + ts + signature
           guard !seen.contains(key) else { prev = t; continue }; seen.insert(key); guard t != prev else { continue }
@@ -1113,7 +1165,7 @@ final class Collector: @unchecked Sendable {
     let result = Dataset(
       updatedAt: plainISO.string(from: Date()), rows: groups.values.sorted { $0.id < $1.id }, skipped: skipped,
       unreadable: unreadable, hourly: hourGroups.values.sorted { $0.id < $1.id }, sessions: sessions,
-      folderLogs: folderLogs)
+      folderLogs: folderLogs, codexWeekPeaks: codexPeaks)
     // Retry unreadable files next time; a growing log may finish its last record later.
     lastFiles = unreadable == 0 ? stamps : nil; lastRevision = revision; cachedDataset = result
     return result
@@ -1382,9 +1434,9 @@ let helpTopics: [String: HelpTopic] = [
   "limits": HelpTopic(
     title: "Limits",
     lines: [
-      "One row per Claude weekly limit, from one reset to the next, newest first. It counts Claude Code only and all time, so it has no Platform or Range picker.",
-      "Limit used is the highest share of the week EJAJ read in it. EJAJ keeps each week's peak from the day it first read the limit, so older weeks say \"not read\".",
-      "API cost is what Claude Code spent that week at API prices, and Per whole limit what 100 % would have cost at that rate. Use on claude.ai or in the desktop app also fills the limit, so it errs low.",
+      "One row per weekly limit, from one reset to the next, newest first, for Claude or Codex as the picker above says. It counts all time, so it has no Range picker.",
+      "Limit used is the highest share of the week EJAJ read in it. For Claude, EJAJ keeps each week's peak from the day it first read the limit, so older weeks say \"not read\". Codex writes its limit into its own logs, so its weeks have readings as far back as the logs go.",
+      "API cost is what Claude Code or Codex spent that week at API prices, and Per whole limit what 100 % would have cost at that rate. Use on claude.ai, in the Claude desktop app or in Codex cloud tasks also fills the limit, so it errs low.",
     ]),
   "quick": HelpTopic(
     title: "Čo tu vidíš",
